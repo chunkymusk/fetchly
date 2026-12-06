@@ -46,7 +46,21 @@ async function probe(ffmpeg, file) {
   const videoLines = stderr.split(/\r?\n/).filter((l) => /Stream #.*Video:/.test(l));
   const hasVideo = videoLines.some((l) => !/attached pic/.test(l));
   const hasCover = videoLines.some((l) => /attached pic/.test(l));
-  return { duration, hasVideo, hasCover };
+  const main = videoLines.find((l) => !/attached pic/.test(l)) || '';
+  const res = /,\s*(\d{2,5})x(\d{2,5})/.exec(main);
+  const fps = /([\d.]+)\s*fps/.exec(main);
+  const audio = stderr.split(/\r?\n/).find((l) => /Stream #.*Audio:/.test(l)) || '';
+  const codec = (l, kind) => ((new RegExp(kind + String.raw`:\s*([a-z0-9_]+)`, 'i').exec(l) || [])[1] || '').toLowerCase();
+  const br = /bitrate:\s*(\d+)\s*kb\/s/.exec(stderr);
+  return {
+    duration, hasVideo, hasCover,
+    width: res ? +res[1] : null,
+    height: res ? +res[2] : null,
+    fps: fps ? Math.round(+fps[1] * 100) / 100 : null,
+    vcodec: hasVideo ? codec(main, 'Video') : '',
+    acodec: codec(audio, 'Audio'),
+    bitrate: br ? +br[1] : null,
+  };
 }
 
 /** Grabs a frame (video) or the embedded cover (audio) as a small JPEG. */
@@ -56,7 +70,7 @@ async function extractThumb(ffmpeg, file, destNoExt, { duration, hasVideo, hasCo
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   const args = ['-hide_banner', '-loglevel', 'error', '-y'];
   if (hasVideo && duration) args.push('-ss', String(Math.min(30, Math.max(1, duration * 0.1))));
-  args.push('-i', file, '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', dest);
+  args.push('-i', file, '-map', '0:v:0', '-frames:v', '1', '-vf', "scale='min(1280,iw)':-2", '-q:v', '3', dest);
   const r = await run(ffmpeg, args, 60000);
   return r.ok && fs.existsSync(dest) ? dest : null;
 }

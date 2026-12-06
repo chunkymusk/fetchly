@@ -71,7 +71,14 @@ class Library {
       favorite: false,
       watched: false,
       position: 0,
+      ...(job.meta ? { meta: job.meta } : {}),
     });
+  }
+
+  /** Stores details fetched later (description, views, tech info...). */
+  setFields(id, fields) {
+    this.store.set(this.store.get().map((i) => (i.id === id ? { ...i, ...fields } : i)));
+    return this.get(id);
   }
 
   update(id, patch) {
@@ -109,6 +116,18 @@ class Library {
       }
     }
     return added;
+  }
+
+  /** Reads resolution/codecs of local files that haven't been checked yet. */
+  async probeMissing(ffmpeg, ids) {
+    let n = 0;
+    const items = this.store.get().filter((i) => (!ids || ids.includes(i.id)) && !i.tech && fs.existsSync(i.filePath));
+    for (const item of items) {
+      const p = await media.probe(ffmpeg, item.filePath);
+      this.setFields(item.id, { tech: { width: p.width, height: p.height, fps: p.fps, vcodec: p.vcodec, acodec: p.acodec, bitrate: p.bitrate } });
+      n++;
+    }
+    return n;
   }
 
   /** Imports media files from a folder that aren't in the library yet. */

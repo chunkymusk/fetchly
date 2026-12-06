@@ -8,7 +8,7 @@ const { DownloadManager } = require('../src/main/downloads');
 
 const url = process.argv.find((a) => /^https?:\/\//.test(a)) || 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
 const settings = {
-  downloadDir: path.join(os.tmpdir(), 'fetchly-smoke'), filenameTemplate: '%(title)s [%(id)s].%(ext)s',
+  downloadDir: process.env.SMOKE_DIR || path.join(os.tmpdir(), 'stashr-smoke'), filenameTemplate: '%(title)s [%(id)s].%(ext)s',
   videoQuality: '360', videoContainer: 'mp4', audioFormat: 'mp3', audioQuality: '0', concurrency: 2,
   embedThumbnail: true, embedMetadata: true, embedChapters: true, subtitles: false, sponsorblock: false,
   ytdlpPath: '', ffmpegPath: '', proxy: '', rateLimit: '', cookiesBrowser: 'none',
@@ -29,6 +29,7 @@ app.whenReady().then(async () => {
     mgr.on('update', (j) => {
       if (['done', 'error'].includes(j.status)) {
         console.log(`[${j.mode}] ${j.status}`, j.filePath || j.error, j.total || '', j.filePath ? `exists=${require('fs').existsSync(j.filePath)}` : '');
+        if (j.meta) console.log(`[${j.mode}] details: ${j.meta.uploadDate}, ${j.meta.viewCount} views, ${j.meta.description.length} chars of description`);
         if (--pending === 0) app.quit();
       }
     });

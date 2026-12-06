@@ -18,7 +18,7 @@
 
 ---
 
-> **Beta 1.1.** Stashr (formerly Fetchly) works well, but expect rough edges. If you used Fetchly, your settings and library move over automatically.
+> **Beta 1.2.** Stashr (formerly Fetchly) works well, but expect rough edges. If you used Fetchly, your settings and library move over automatically.
 
 ## Features
 
@@ -28,8 +28,10 @@
 - **Playlists.** Pick which items to download.
 - **Download queue.** Parallel downloads, live speed and ETA, cancel and retry, plus taskbar progress.
 
-**Library and player (new in 1.1)**
-- **Built-in player.** Watch videos and listen to audio right inside the app. It picks up where you left off, marks things as watched, and can autoplay the next item.
+**Library and player**
+- **Built-in player.** A clean full-window player with a seek bar that shows chapters, speed control, picture-in-picture and full screen. It picks up where you left off, marks things as watched, and can autoplay the next item.
+- **Details, even offline.** Each download saves its description, chapters, tags, views, likes and upload date. Open the details panel (I) to read them, click timestamps to jump, and see the file's resolution, frame rate and codecs.
+- **Continue watching.** Videos you started sit at the top of the library, with how much time is left.
 - **Works offline.** Thumbnails are saved locally, so your whole library looks and plays the same with no internet.
 - **Organize.** Favorites, watched status and rename. Sort by date, title, length, size or channel. Filter by video, audio or favorites. Grid or list view with three card sizes.
 - **Import your files.** "Scan folder" adds videos and music already in your download folder.
@@ -48,9 +50,13 @@
 | `Ctrl+V` | Paste and fetch (on the Download page) |
 | `Ctrl+1` / `2` / `3` | Download / Library / Settings |
 | `Ctrl+F` | Search the library |
-| `Space` / `←` `→` | Player: play/pause, seek 5 s |
-| `N` / `P` / `F` | Player: next, previous, fullscreen |
-| `Esc` | Close the player |
+| `Space` or `K` | Player: play/pause |
+| `←` `→` / `J` `L` | Player: back/forward 5 s / 10 s |
+| `↑` `↓` / `M` | Player: volume / mute |
+| `F` / `I` | Player: full screen / details panel |
+| `N` / `P` | Player: next / previous |
+| `<` `>` / `0`–`9` | Player: speed / jump to 0–90% |
+| `Esc` | Leave full screen, then close the player |
 
 ## Install
 

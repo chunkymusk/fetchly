@@ -7,6 +7,7 @@ const { defaultSettings } = require('./defaults');
 const { DownloadManager } = require('./downloads');
 const { Library } = require('./library');
 const engine = require('./engine');
+const media = require('./media');
 
 const isMac = process.platform === 'darwin';
 const ENGINE_CHECK_INTERVAL = 3 * 24 * 60 * 60 * 1000; // 3 days
@@ -169,8 +170,10 @@ async function cacheThumbs(ids) {
   if (thumbsBusy && !ids) return;
   if (!ids) thumbsBusy = true;
   try {
-    const added = await library.cacheThumbs(engine.ffmpegPath(settings.get()), ids);
-    if (added) send('library:changed');
+    const ffmpeg = engine.ffmpegPath(settings.get());
+    const added = await library.cacheThumbs(ffmpeg, ids);
+    const probed = ffmpeg ? await library.probeMissing(ffmpeg, ids) : 0;
+    if (added || probed) send('library:changed');
   } catch (err) {
     console.error('[thumbs]', err);
   } finally {
@@ -365,6 +368,26 @@ function registerIpc() {
     return item;
   });
   ipcMain.handle('library:scan', () => scanFolder());
+  // Details for the info panel: file tech info (always offline) and, when online, the
+  // description and stats for items downloaded before details were saved.
+  ipcMain.handle('library:details', async (_e, id, refresh = false) => {
+    let item = library.get(id);
+    if (!item) return null;
+    const ffmpeg = engine.ffmpegPath(settings.get());
+    let error = '';
+    if (!item.tech && ffmpeg && fs.existsSync(item.filePath)) {
+      const p = await media.probe(ffmpeg, item.filePath);
+      item = library.setFields(id, { tech: { width: p.width, height: p.height, fps: p.fps, vcodec: p.vcodec, acodec: p.acodec, bitrate: p.bitrate } });
+    }
+    if (item.url && (refresh || !item.meta)) {
+      try {
+        item = library.setFields(id, { meta: await engine.getDetails(settings.get(), item.url), metaAt: Date.now() });
+      } catch (err) {
+        error = item.meta ? '' : engine.humanizeError(String(err.message || err));
+      }
+    }
+    return { meta: item.meta || null, tech: item.tech || null, error };
+  });
   ipcMain.handle('library:removeMissing', () => {
     library.removeMissing();
     send('library:changed');

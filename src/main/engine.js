@@ -231,6 +231,51 @@ async function getInfo(settings, url) {
 
 const PROGRESS_PREFIX = 'FETCHLY|';
 const FILE_PREFIX = 'FETCHLY_FILE|';
+const META_PREFIX = 'FETCHLY_META|';
+// Everything the library keeps for offline viewing, printed as one JSON line.
+const META_TEMPLATE = `${META_PREFIX}%(.{description,upload_date,view_count,like_count,comment_count,channel,uploader,channel_url,uploader_url,channel_follower_count,tags,categories,chapters,webpage_url,width,height,fps})j`;
+
+/** Picks the useful details out of yt-dlp's metadata. */
+function normalizeMeta(m) {
+  if (!m || typeof m !== 'object') return null;
+  const n = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : null);
+  const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const d = /^(\d{4})(\d{2})(\d{2})$/.exec(String(m.upload_date || ''));
+  return {
+    description: str(m.description, 20000),
+    uploadDate: d ? `${d[1]}-${d[2]}-${d[3]}` : '',
+    viewCount: n(m.view_count),
+    likeCount: n(m.like_count),
+    commentCount: n(m.comment_count),
+    channel: str(m.channel || m.uploader, 200),
+    channelUrl: str(m.channel_url || m.uploader_url, 500),
+    followers: n(m.channel_follower_count),
+    tags: Array.isArray(m.tags) ? m.tags.filter((t) => typeof t === 'string').slice(0, 30) : [],
+    categories: Array.isArray(m.categories) ? m.categories.filter((t) => typeof t === 'string').slice(0, 5) : [],
+    chapters: Array.isArray(m.chapters)
+      ? m.chapters.filter((c) => c && Number.isFinite(c.start_time)).slice(0, 200).map((c) => ({ start: c.start_time, title: str(c.title, 200) }))
+      : [],
+    pageUrl: str(m.webpage_url, 1000),
+  };
+}
+
+function parseMetaLine(line) {
+  try {
+    return normalizeMeta(JSON.parse(line.slice(META_PREFIX.length)));
+  } catch {
+    return null;
+  }
+}
+
+/** Looks up the details of a link without downloading it. */
+async function getDetails(settings, url) {
+  const args = ['--skip-download', '--no-playlist', '--encoding', 'utf-8', '--no-warnings', '--no-colors', '--print', META_TEMPLATE, ...networkArgs(settings), '--', url];
+  const { stdout } = await run(binaryPath(settings), args, { timeout: 90000 });
+  const line = stdout.split(/\r?\n/).find((l) => l.startsWith(META_PREFIX));
+  const meta = line && parseMetaLine(line);
+  if (!meta) throw new Error('Couldn’t load details for this video.');
+  return meta;
+}
 
 function downloadArgs(job, settings) {
   const a = [
@@ -245,6 +290,7 @@ function downloadArgs(job, settings) {
     '--progress-template',
     `download:${PROGRESS_PREFIX}%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(info.vcodec)s`,
     '--print', `after_move:${FILE_PREFIX}%(filepath)s`,
+    '--print', `after_move:${META_TEMPLATE}`,
     '-P', job.dir,
     '-P', `temp:${job.tempDir}`,
     '-o', settings.filenameTemplate || '%(title)s [%(id)s].%(ext)s',
@@ -294,6 +340,9 @@ module.exports = {
   install,
   version,
   getInfo,
+  getDetails,
+  parseMetaLine,
+  META_PREFIX,
   downloadArgs,
   humanizeError,
   PROGRESS_PREFIX,

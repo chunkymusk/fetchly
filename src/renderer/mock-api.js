@@ -44,7 +44,8 @@
     ['Ocean drone footage — Faroe Islands', 'Skyline Studio', 'Youtube', 'video', 'mp4', 497, 368e6, '#06b6d4', '#164e63', 1],
   ].map(([title, uploader, extractor, type, ext, duration, size, a, b, s], i) => ({
     id: id(), title, uploader, extractor, type, ext, duration, size, url: `https://example.com/watch/${i}`,
-    thumbnail: art(a, b, s), thumbUrl: art(a, b, s), fileUrl: '', favorite: i % 3 === 0, watched: i === 2, position: i === 0 ? 300 : 0, filePath: `C:\\Users\\you\\Downloads\\Stashr\\${title}.${ext}`, addedAt: now - i * 7 * H - 5 * 60000, missing: false,
+    thumbnail: art(a, b, s), thumbUrl: art(a, b, s), fileUrl: '', favorite: i % 3 === 0, watched: i === 2, position: [300, 1500, 0, 0, 0, 900, 0, 0][i], lastPlayedAt: [now - H, now - 3 * H, 0, 0, 0, now - 5 * H, 0, 0][i],
+    tech: type === 'video' ? { width: [3840, 0, 1920, 1280, 0, 2560, 0, 3840][i], height: [2160, 0, 1080, 720, 0, 1440, 0, 2160][i], fps: 30, vcodec: 'h264', acodec: 'aac', bitrate: 8200 } : { acodec: 'mp3', bitrate: 320 }, filePath: `C:\\Users\\you\\Downloads\\Stashr\\${title}.${ext}`, addedAt: now - i * 7 * H - 5 * 60000, missing: false,
   }));
 
   const jobs = new Map();
@@ -155,6 +156,31 @@
     updateItem: async (lid, patch) => {
       library = library.map((i) => (i.id === lid ? { ...i, ...patch } : i));
       if ('title' in patch || 'favorite' in patch || 'watched' in patch) emit('library:changed');
+    },
+    itemDetails: async (lid) => {
+      await wait(500);
+      const it = library.find((i) => i.id === lid) || {};
+      return {
+        tech: it.tech || null,
+        meta: {
+          description: [
+            'Shot over three evenings from the rooftops downtown. Music by Quiet Rooms.',
+            '',
+            'Gear: mirrorless body, 24–70mm, ND filters.',
+            'Full playlist: https://example.com/playlist/golden-hour',
+            '',
+            '0:00 Intro',
+            '1:24 The bridge',
+            '4:10 Rush hour',
+            '8:02 Night falls',
+          ].join('\n'),
+          uploadDate: '2026-10-14', viewCount: 1284000, likeCount: 48200, channel: it.uploader || 'Northlight Films', followers: 312000,
+          tags: ['timelapse', '4k', 'city', 'golden hour', 'cinematic'],
+          chapters: [{ start: 0, title: 'Intro' }, { start: 84, title: 'The bridge' }, { start: 250, title: 'Rush hour' }, { start: 482, title: 'Night falls' }],
+          pageUrl: it.url,
+        },
+        error: '',
+      };
     },
     scanFolder: async () => {
       for (let n = 0; n < 3; n++) {

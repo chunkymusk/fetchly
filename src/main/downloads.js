@@ -155,6 +155,8 @@ class DownloadManager extends EventEmitter {
       job.eta = num(eta);
       job.status = job.progress >= 1 ? 'processing' : 'downloading';
       this.emitUpdate(job, job.status === 'processing');
+    } else if (line.startsWith(engine.META_PREFIX)) {
+      job.meta = engine.parseMetaLine(line);
     } else if (line.startsWith(engine.FILE_PREFIX)) {
       job.filePath = line.slice(engine.FILE_PREFIX.length).trim();
     }
@@ -198,7 +200,7 @@ class DownloadManager extends EventEmitter {
   retry(id) {
     const job = this.jobs.get(id);
     if (!job || !FINISHED.has(job.status)) return;
-    Object.assign(job, { status: 'queued', progress: 0, error: '', details: '', filePath: '', dir: this.getSettings().downloadDir });
+    Object.assign(job, { status: 'queued', progress: 0, error: '', details: '', filePath: '', meta: null, dir: this.getSettings().downloadDir });
     this.emitUpdate(job, true);
     this.pump();
   }

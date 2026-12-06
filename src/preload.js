@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('api', {
   removeMissing: invoke('library:removeMissing'),
   updateItem: invoke('library:update'),
   scanFolder: invoke('library:scan'),
+  itemDetails: invoke('library:details'),
 
   on(channel, callback) {
     if (!EVENTS.has(channel)) throw new Error(`Unknown event: ${channel}`);
