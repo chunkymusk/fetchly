@@ -20,8 +20,8 @@
   };
 
   let settings = {
-    theme: 'dark', accent: '#6366f1', density: 'comfortable', libraryView: 'grid',
-    downloadDir: 'C:\\Users\\you\\Downloads\\Fetchly', mode: 'video', videoQuality: '1080', videoContainer: 'mp4',
+    theme: 'dark', accent: '#10b981', density: 'comfortable', libraryView: 'grid', cardSize: 'medium', playInApp: true, resumePlayback: true, autoplayNext: false,
+    downloadDir: 'C:\\Users\\you\\Downloads\\Stashr', mode: 'video', videoQuality: '1080', videoContainer: 'mp4',
     audioFormat: 'mp3', audioQuality: '0', filenameTemplate: '%(title)s [%(id)s].%(ext)s', concurrency: 2,
     embedThumbnail: true, embedMetadata: true, embedChapters: true, subtitles: false, subLangs: 'en', sponsorblock: false,
     rateLimit: '', proxy: '', cookiesBrowser: 'none', clipboardWatch: true, notifications: true,
@@ -44,7 +44,7 @@
     ['Ocean drone footage — Faroe Islands', 'Skyline Studio', 'Youtube', 'video', 'mp4', 497, 368e6, '#06b6d4', '#164e63', 1],
   ].map(([title, uploader, extractor, type, ext, duration, size, a, b, s], i) => ({
     id: id(), title, uploader, extractor, type, ext, duration, size, url: `https://example.com/watch/${i}`,
-    thumbnail: art(a, b, s), filePath: `C:\\Users\\you\\Downloads\\Fetchly\\${title}.${ext}`, addedAt: now - i * 7 * H - 5 * 60000, missing: false,
+    thumbnail: art(a, b, s), thumbUrl: art(a, b, s), fileUrl: '', favorite: i % 3 === 0, watched: i === 2, position: i === 0 ? 300 : 0, filePath: `C:\\Users\\you\\Downloads\\Stashr\\${title}.${ext}`, addedAt: now - i * 7 * H - 5 * 60000, missing: false,
   }));
 
   const jobs = new Map();
@@ -152,6 +152,17 @@
     },
     trashItem: async (lid) => window.api.removeItem(lid),
     removeMissing: async () => {},
+    updateItem: async (lid, patch) => {
+      library = library.map((i) => (i.id === lid ? { ...i, ...patch } : i));
+      if ('title' in patch || 'favorite' in patch || 'watched' in patch) emit('library:changed');
+    },
+    scanFolder: async () => {
+      for (let n = 0; n < 3; n++) {
+        emit('library:scan', { done: n, total: 3 });
+        await wait(300);
+      }
+      return 0;
+    },
     on(ch, cb) {
       (listeners[ch] = listeners[ch] || []).push(cb);
       return () => (listeners[ch] = listeners[ch].filter((x) => x !== cb));

@@ -6,12 +6,16 @@ function defaultSettings() {
   return {
     // Appearance
     theme: 'system', // system | light | dark
-    accent: '#6366f1',
+    accent: '#10b981',
     density: 'comfortable', // comfortable | compact
     libraryView: 'grid', // grid | list
+    cardSize: 'medium', // small | medium | large
+    playInApp: true,
+    resumePlayback: true,
+    autoplayNext: false,
 
     // Downloads
-    downloadDir: path.join(app.getPath('downloads'), 'Fetchly'),
+    downloadDir: path.join(app.getPath('downloads'), 'Stashr'),
     mode: 'video', // video | audio
     videoQuality: '1080', // best | 2160 | 1440 | 1080 | 720 | 480 | 360
     videoContainer: 'mp4', // mp4 | mkv | webm
@@ -45,6 +49,7 @@ function defaultSettings() {
 
     // Window
     windowBounds: null,
+
   };
 }
 

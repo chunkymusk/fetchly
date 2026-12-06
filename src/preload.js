@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const invoke = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
 
-const EVENTS = new Set(['downloads:update', 'downloads:removed', 'library:changed', 'engine:progress']);
+const EVENTS = new Set(['downloads:update', 'downloads:removed', 'library:changed', 'library:scan', 'engine:progress']);
 
 contextBridge.exposeInMainWorld('api', {
   isMock: false,
@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld('api', {
   removeItem: invoke('library:remove'),
   trashItem: invoke('library:trash'),
   removeMissing: invoke('library:removeMissing'),
+  updateItem: invoke('library:update'),
+  scanFolder: invoke('library:scan'),
 
   on(channel, callback) {
     if (!EVENTS.has(channel)) throw new Error(`Unknown event: ${channel}`);

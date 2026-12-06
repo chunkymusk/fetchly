@@ -691,7 +691,9 @@
   function filteredLibrary() {
     const { q, filter, sort } = state.lib;
     const needle = q.trim().toLowerCase();
-    let items = state.library.filter((i) => filter === 'all' || i.type === filter);
+    let items = state.library.filter((i) =>
+      filter === 'all' ? true : filter === 'favorites' ? i.favorite : i.type === filter
+    );
     if (needle) {
       items = items.filter((i) =>
         [i.title, i.uploader, siteName(i.extractor, i.url), i.ext].some((v) => String(v || '').toLowerCase().includes(needle))
@@ -702,20 +704,33 @@
       oldest: (a, b) => a.addedAt - b.addedAt,
       title: (a, b) => a.title.localeCompare(b.title),
       size: (a, b) => (b.size || 0) - (a.size || 0),
-    }[sort];
+      duration: (a, b) => (b.duration || 0) - (a.duration || 0),
+      channel: (a, b) => (a.uploader || '~').localeCompare(b.uploader || '~') || a.title.localeCompare(b.title),
+      recent: (a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0) || b.addedAt - a.addedAt,
+    }[sort] || ((a, b) => b.addedAt - a.addedAt);
     return items.sort(by);
+  }
+
+  function watchOverlay(i) {
+    if (i.watched) return `<span class="badge-watched">${icon('check')}Watched</span>`;
+    if (i.position > 5 && i.duration) {
+      return `<div class="watch-bar"><div style="width:${Math.min(100, Math.round((i.position / i.duration) * 100))}%"></div></div>`;
+    }
+    return '';
   }
 
   function renderLibrary() {
     const all = state.library;
     const items = filteredLibrary();
+    state.visible = items;
     const totalSize = all.reduce((s, i) => s + (i.missing ? 0 : i.size || 0), 0);
     const missing = all.filter((i) => i.missing).length;
+    const favs = all.filter((i) => i.favorite).length;
     $('#library-stats').innerHTML = all.length
-      ? `${all.length} item${all.length === 1 ? '' : 's'} · ${fmtBytes(totalSize) || '0 B'}${
+      ? `${all.length} item${all.length === 1 ? '' : 's'} · ${fmtBytes(totalSize) || '0 B'}${favs ? ` · ${favs} favorite${favs === 1 ? '' : 's'}` : ''}${
           missing ? ` · <a href="#" id="clean-missing" style="color:var(--warning)">${missing} missing — clean up</a>` : ''
         }`
-      : 'Everything you’ve downloaded.';
+      : 'Everything you’ve downloaded, playable offline.';
     const cm = $('#clean-missing');
     if (cm)
       cm.addEventListener('click', async (e) => {
@@ -724,8 +739,10 @@
         toast('Removed missing files from the library', 'success');
       });
 
-    const view = state.settings.libraryView;
-    $$('#lib-view button').forEach((b) => b.classList.toggle('active', b.dataset.value === view));
+    const s = state.settings;
+    $$('#lib-view button').forEach((b) => b.classList.toggle('active', b.dataset.value === s.libraryView));
+    $$('#lib-size button').forEach((b) => b.classList.toggle('active', b.dataset.value === s.cardSize));
+    $('#lib-size').hidden = s.libraryView !== 'grid';
     $$('#lib-filter button').forEach((b) => b.classList.toggle('active', b.dataset.value === state.lib.filter));
 
     const root = $('#library-items');
@@ -733,22 +750,26 @@
     if (!items.length) {
       root.innerHTML = '';
       empty.hidden = false;
-      $('#library-empty-title').textContent = all.length ? 'No matches' : 'Your library is empty';
-      $('#library-empty-text').textContent = all.length ? 'Try a different search or filter.' : 'Finished downloads show up here.';
+      const fav = state.lib.filter === 'favorites';
+      $('#library-empty-title').textContent = all.length ? (fav ? 'No favorites yet' : 'No matches') : 'Your library is empty';
+      $('#library-empty-text').textContent = all.length
+        ? fav ? 'Tap the star on any video to keep it here.' : 'Try a different search or filter.'
+        : 'Finished downloads show up here. Already have videos in your folder? Use Scan folder.';
       return;
     }
     empty.hidden = true;
 
-    if (view === 'list') {
+    const thumbOpts = (i) => ({ fallback: i.type === 'audio' ? 'music' : 'film' });
+    if (s.libraryView === 'list') {
       root.innerHTML = `<div class="lib-list">${items
         .map(
           (i) => `
         <div class="row ${i.missing ? 'missing' : ''}" data-id="${esc(i.id)}">
-          ${thumbHtml(i.thumbnail, { fallback: i.type === 'audio' ? 'music' : 'film' })}
+          <div style="position:relative" data-play>${thumbHtml(i.thumbUrl, thumbOpts(i))}</div>
           <div style="min-width:0">
-            <div class="row-title" title="${esc(i.title)}">${esc(i.title)}</div>
+            <div class="row-title" title="${esc(i.title)}">${i.favorite ? `<span class="fav-mark">${icon('star')}</span>` : ''}${esc(i.title)}</div>
             <div class="row-sub">${i.missing ? '<span class="missing-tag">File missing</span> · ' : ''}${esc(
-              [i.uploader, siteName(i.extractor, i.url)].filter(Boolean).join(' · ')
+              [i.uploader, siteName(i.extractor, i.url), i.watched ? 'Watched' : ''].filter(Boolean).join(' · ')
             )}</div>
           </div>
           <div class="row-cell ext">${esc(i.ext)}</div>
@@ -759,13 +780,15 @@
         )
         .join('')}</div>`;
     } else {
-      root.innerHTML = `<div class="lib-grid">${items
+      root.innerHTML = `<div class="lib-grid size-${esc(s.cardSize)}">${items
         .map(
           (i) => `
         <div class="card ${i.missing ? 'missing' : ''}" data-id="${esc(i.id)}">
           <div style="position:relative">
-            ${thumbHtml(i.thumbnail, { duration: i.duration, type: i.type, fallback: i.type === 'audio' ? 'music' : 'film' })}
+            ${thumbHtml(i.thumbUrl, { ...thumbOpts(i), duration: i.duration, type: i.type })}
+            ${watchOverlay(i)}
             ${i.missing ? '' : `<button class="play" data-play title="Play"><span>${icon('play')}</span></button>`}
+            <button class="fav ${i.favorite ? 'on' : ''}" data-fav title="${i.favorite ? 'Remove from favorites' : 'Add to favorites'}">${icon('star')}</button>
           </div>
           <div class="card-body">
             <div class="card-text">
@@ -782,23 +805,37 @@
     }
   }
 
+  function findItem(el) {
+    const host = el.closest('[data-id]');
+    return host && state.library.find((i) => i.id === host.dataset.id);
+  }
+
+  async function toggleFavorite(item) {
+    item.favorite = !item.favorite;
+    await api.updateItem(item.id, { favorite: item.favorite });
+    if (player.item && player.item.id === item.id) $('#player-fav').classList.toggle('on', item.favorite);
+  }
+
+  function playItem(item) {
+    if (!item || item.missing) return;
+    if (state.settings.playInApp) openPlayer(item);
+    else api.openItem(item.id);
+  }
+
   $('#library-items').addEventListener('click', (e) => {
-    const host = e.target.closest('[data-id]');
-    if (!host) return;
-    const item = state.library.find((i) => i.id === host.dataset.id);
+    const item = findItem(e.target);
     if (!item) return;
-    if (e.target.closest('[data-play]')) return api.openItem(item.id);
+    if (e.target.closest('[data-fav]')) return toggleFavorite(item);
+    if (e.target.closest('[data-play]')) return playItem(item);
     const more = e.target.closest('[data-more]');
     if (more) libraryMenu(more, item);
   });
   $('#library-items').addEventListener('dblclick', (e) => {
-    const host = e.target.closest('[data-id]');
-    const item = host && state.library.find((i) => i.id === host.dataset.id);
-    if (item && !item.missing && !e.target.closest('button')) api.openItem(item.id);
+    const item = findItem(e.target);
+    if (item && !e.target.closest('button')) playItem(item);
   });
   $('#library-items').addEventListener('contextmenu', (e) => {
-    const host = e.target.closest('[data-id]');
-    const item = host && state.library.find((i) => i.id === host.dataset.id);
+    const item = findItem(e.target);
     if (!item) return;
     e.preventDefault();
     const anchor = { getBoundingClientRect: () => ({ left: e.clientX, right: e.clientX + 210, top: e.clientY, bottom: e.clientY }) };
@@ -808,28 +845,47 @@
   function libraryMenu(anchor, item) {
     const items = [];
     if (!item.missing) {
-      items.push({ label: 'Play', icon: 'play', action: () => api.openItem(item.id) });
+      items.push({ label: 'Play', icon: 'play', action: () => openPlayer(item) });
+      items.push({ label: 'Open in default player', icon: 'external', action: () => api.openItem(item.id) });
       items.push({ label: 'Show in folder', icon: 'folder', action: () => api.revealItem(item.id) });
+      items.push('-');
     }
+    items.push({ label: item.favorite ? 'Remove from favorites' : 'Add to favorites', icon: 'star', action: () => toggleFavorite(item) });
     items.push({
-      label: 'Copy link',
-      icon: 'copy',
+      label: item.watched ? 'Mark as unwatched' : 'Mark as watched',
+      icon: item.watched ? 'eyeOff' : 'eye',
+      action: () => api.updateItem(item.id, { watched: !item.watched, position: 0 }),
+    });
+    items.push({
+      label: 'Rename',
+      icon: 'edit',
       action: async () => {
-        await navigator.clipboard.writeText(item.url);
-        state.lastClip = item.url;
-        toast('Link copied', 'success', 1800);
+        const title = await askText('Rename', item.title);
+        if (title && title !== item.title) await api.updateItem(item.id, { title });
       },
     });
-    items.push({ label: 'Open original page', icon: 'external', action: () => api.openExternal(item.url) });
-    items.push({
-      label: 'Download again',
-      icon: 'refresh',
-      action: () => {
-        setView('download');
-        urlInput.value = item.url;
-        fetchInfo(item.url);
-      },
-    });
+    if (item.url) {
+      items.push('-');
+      items.push({
+        label: 'Copy link',
+        icon: 'copy',
+        action: async () => {
+          await navigator.clipboard.writeText(item.url);
+          state.lastClip = item.url;
+          toast('Link copied', 'success', 1800);
+        },
+      });
+      items.push({ label: 'Open original page', icon: 'globe', action: () => api.openExternal(item.url) });
+      items.push({
+        label: 'Download again',
+        icon: 'refresh',
+        action: () => {
+          setView('download');
+          urlInput.value = item.url;
+          fetchInfo(item.url);
+        },
+      });
+    }
     items.push('-');
     items.push({
       label: 'Remove from library',
@@ -880,11 +936,205 @@
     await saveSetting({ libraryView: b.dataset.value });
     renderLibrary();
   });
+  $('#lib-size').addEventListener('click', async (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    await saveSetting({ cardSize: b.dataset.value });
+    renderLibrary();
+  });
+  $('#lib-open-folder').addEventListener('click', () => api.openFolder());
+
+  const scanBtn = $('#lib-scan');
+  scanBtn.addEventListener('click', async () => {
+    scanBtn.disabled = true;
+    $('.lbl', scanBtn).textContent = 'Scanning…';
+    try {
+      const added = await api.scanFolder();
+      toast(added ? `Added ${added} file${added === 1 ? '' : 's'} from your folder` : 'No new files found in your folder', added ? 'success' : 'info');
+    } catch (err) {
+      toast(cleanErr(err), 'error');
+    } finally {
+      scanBtn.disabled = false;
+      $('.lbl', scanBtn).textContent = 'Scan folder';
+    }
+  });
+  api.on('library:scan', ({ done, total }) => {
+    $('.lbl', scanBtn).textContent = `Scanning ${done + 1}/${total}…`;
+  });
+
+  /* ---------------- Text dialog (rename) ---------------- */
+  function askText(title, value) {
+    return new Promise((resolve) => {
+      const dlg = $('#dialog');
+      const input = $('#dialog-input');
+      $('#dialog-title').textContent = title;
+      input.value = value || '';
+      dlg.hidden = false;
+      setTimeout(() => {
+        input.focus();
+        input.select();
+      }, 0);
+      const close = (result) => {
+        dlg.hidden = true;
+        $('#dialog-form').onsubmit = null;
+        $('#dialog-cancel').onclick = null;
+        dlg.onmousedown = null;
+        resolve(result);
+      };
+      $('#dialog-form').onsubmit = (e) => {
+        e.preventDefault();
+        close(input.value.trim());
+      };
+      $('#dialog-cancel').onclick = () => close(null);
+      dlg.onmousedown = (e) => e.target === dlg && close(null);
+      input.onkeydown = (e) => e.key === 'Escape' && close(null);
+    });
+  }
+
+  /* ================================================================
+     Player
+     ================================================================ */
+  const player = { item: null, el: null, lastSave: 0 };
+
+  function playlist() {
+    const list = (state.visible && state.visible.length ? state.visible : state.library).filter((i) => !i.missing);
+    return list;
+  }
+
+  function openPlayer(item) {
+    closeMenu();
+    player.item = item;
+    const list = playlist();
+    const idx = list.findIndex((i) => i.id === item.id);
+    $('#player-prev').disabled = idx <= 0;
+    $('#player-next').disabled = idx < 0 || idx >= list.length - 1;
+    $('#player-title').textContent = item.title;
+    $('#player-sub').textContent = [item.uploader || siteName(item.extractor, item.url), fmtDuration(item.duration), (item.ext || '').toUpperCase()]
+      .filter(Boolean)
+      .join(' · ');
+    $('#player-fav').classList.toggle('on', !!item.favorite);
+
+    const media = $('#player-media');
+    const isAudio = item.type === 'audio';
+    media.innerHTML = isAudio
+      ? `<div class="audio-stage"><div class="cover">${icon('music')}${item.thumbUrl ? `<img src="${esc(item.thumbUrl)}" alt="">` : ''}</div><audio controls autoplay preload="metadata"></audio></div>`
+      : `<video controls autoplay preload="metadata" ${item.thumbUrl ? `poster="${esc(item.thumbUrl)}"` : ''}></video>`;
+    const el = $(isAudio ? 'audio' : 'video', media);
+    player.el = el;
+    el.src = item.fileUrl;
+    el.volume = Number(localStorage.getItem('stashr.volume') || 1);
+
+    el.addEventListener('loadedmetadata', () => {
+      const pos = item.position || 0;
+      if (state.settings.resumePlayback && !item.watched && pos > 5 && el.duration && pos < el.duration - 10) {
+        el.currentTime = pos;
+        toast(`Resuming from ${fmtDuration(pos)}`, 'info', 1800);
+      }
+    });
+    el.addEventListener('timeupdate', () => {
+      const now = Date.now();
+      if (now - player.lastSave > 5000) {
+        player.lastSave = now;
+        savePosition();
+      }
+    });
+    el.addEventListener('volumechange', () => localStorage.setItem('stashr.volume', String(el.volume)));
+    el.addEventListener('ended', () => {
+      savePosition(true);
+      if (state.settings.autoplayNext) stepPlayer(1);
+    });
+    el.addEventListener('error', () => {
+      media.innerHTML = `<div class="player-error">${icon('alert')}<div>This file can’t be played here (${esc((item.ext || '').toUpperCase())}).</div>
+        <button class="btn btn-primary" id="player-fallback">${icon('external')}Open in default player</button></div>`;
+      $('#player-fallback').addEventListener('click', () => {
+        api.openItem(item.id);
+        closePlayer();
+      });
+    });
+
+    $('#player').hidden = false;
+    api.updateItem(item.id, { lastPlayedAt: Date.now() });
+    item.lastPlayedAt = Date.now();
+  }
+
+  function savePosition(ended = false) {
+    const { item, el } = player;
+    if (!item || !el || !el.duration) return;
+    const done = ended || el.currentTime / el.duration > 0.92;
+    const patch = done ? { watched: true, position: 0 } : { position: Math.floor(el.currentTime) };
+    if (done && !item.watched) {
+      item.watched = true;
+      item.position = 0;
+      api.updateItem(item.id, patch);
+    } else if (!done) {
+      item.position = patch.position;
+      api.updateItem(item.id, patch);
+    }
+  }
+
+  function closePlayer() {
+    if ($('#player').hidden) return;
+    savePosition();
+    if (player.el) {
+      player.el.pause();
+      player.el.removeAttribute('src');
+      player.el.load();
+    }
+    $('#player-media').innerHTML = '';
+    $('#player').hidden = true;
+    player.item = null;
+    player.el = null;
+    if (state.view === 'library') renderLibrary();
+  }
+
+  function stepPlayer(dir) {
+    if (!player.item) return;
+    const list = playlist();
+    const idx = list.findIndex((i) => i.id === player.item.id);
+    const next = list[idx + dir];
+    if (!next) return;
+    savePosition();
+    openPlayer(next);
+  }
+
+  $('#player-close').addEventListener('click', closePlayer);
+  $('#player-prev').addEventListener('click', () => stepPlayer(-1));
+  $('#player-next').addEventListener('click', () => stepPlayer(1));
+  $('#player-fav').addEventListener('click', () => player.item && toggleFavorite(player.item));
+  $('#player-reveal').addEventListener('click', () => player.item && api.revealItem(player.item.id));
+  $('#player-external').addEventListener('click', () => {
+    if (!player.item) return;
+    api.openItem(player.item.id);
+    closePlayer();
+  });
+  document.addEventListener('keydown', (e) => {
+    if ($('#player').hidden || e.target.closest('input, textarea')) return;
+    const el = player.el;
+    if (e.key === 'Escape') closePlayer();
+    else if (e.key === ' ' && el && document.activeElement !== el) {
+      e.preventDefault();
+      el.paused ? el.play() : el.pause();
+    } else if (e.key === 'ArrowRight' && el && document.activeElement !== el) el.currentTime += 10;
+    else if (e.key === 'ArrowLeft' && el && document.activeElement !== el) el.currentTime -= 10;
+    else if (e.key.toLowerCase() === 'n') stepPlayer(1);
+    else if (e.key.toLowerCase() === 'p') stepPlayer(-1);
+    else if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey) player.item && toggleFavorite(player.item);
+  });
+  window.addEventListener('beforeunload', () => savePosition());
+
+  /* ---------------- Online / offline ---------------- */
+  function updateNetwork() {
+    const offline = !navigator.onLine;
+    $('#net-pill').hidden = !offline;
+    $('#offline-notice').hidden = !offline;
+  }
+  window.addEventListener('online', updateNetwork);
+  window.addEventListener('offline', updateNetwork);
 
   /* ================================================================
      Settings
      ================================================================ */
-  const ACCENTS = ['#6366f1', '#3b82f6', '#06b6d4', '#10b981', '#84cc16', '#f59e0b', '#f97316', '#ef4444', '#ec4899', '#a855f7'];
+  const ACCENTS = ['#10b981', '#6366f1', '#3b82f6', '#06b6d4', '#84cc16', '#f59e0b', '#f97316', '#ef4444', '#ec4899', '#a855f7'];
   const TEMPLATE_PRESETS = [
     ['Title [id]', '%(title)s [%(id)s].%(ext)s'],
     ['Title', '%(title)s.%(ext)s'],
@@ -939,10 +1189,21 @@
       ],
     },
     {
+      title: 'Library and player',
+      icon: 'play',
+      rows: [
+        { key: 'playInApp', label: 'Play in Stashr', desc: 'Watch and listen in the built-in player. Turn off to use your default player app.', type: 'toggle' },
+        { key: 'resumePlayback', label: 'Resume where you left off', desc: 'Remembers your position in every video.', type: 'toggle' },
+        { key: 'autoplayNext', label: 'Autoplay next', desc: 'Plays the next item in your library when one ends.', type: 'toggle' },
+        { key: 'libraryView', label: 'Library layout', type: 'segmented', options: [['grid', 'Grid', 'grid'], ['list', 'List', 'list']] },
+        { key: 'cardSize', label: 'Card size', type: 'segmented', options: [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']] },
+      ],
+    },
+    {
       title: 'Behavior',
       icon: 'bell',
       rows: [
-        { key: 'clipboardWatch', label: 'Detect links in clipboard', desc: 'Offers to fetch a copied link when you switch to Fetchly.', type: 'toggle' },
+        { key: 'clipboardWatch', label: 'Detect links in clipboard', desc: 'Offers to fetch a copied link when you switch to Stashr.', type: 'toggle' },
         { key: 'notifications', label: 'Desktop notifications', desc: 'Notify when a download finishes.', type: 'toggle' },
       ],
     },
@@ -1016,7 +1277,7 @@
         <div class="settings-card">
           <div class="setting">
             <div class="setting-text">
-              <div class="setting-label">Fetchly ${esc(state.appInfo ? state.appInfo.version : '')}</div>
+              <div class="setting-label">Stashr ${esc(state.appInfo ? state.appInfo.version : '')}</div>
               <div class="setting-desc">Powered by yt-dlp and FFmpeg. Only download content you own or have permission to save, and respect each site’s terms.</div>
             </div>
             <div class="setting-control">
@@ -1053,7 +1314,7 @@
                 ? `Downloading the latest version… ${pct ? `${pct}%` : ''}`
                 : e.installed
                 ? `Installed${e.custom ? ' (custom path)' : ''}. Sites change often — keep it up to date.`
-                : 'Not installed. Fetchly needs it to download videos.'
+                : 'Not installed. Stashr needs it to download videos.'
             }</div>
           </div>
         </div>
@@ -1190,6 +1451,7 @@
     const mod = e.ctrlKey || e.metaKey;
     if (e.key === 'Escape') closeMenu();
     if (!mod) return;
+    if (['1', '2', '3', ','].includes(e.key)) closePlayer();
     if (e.key === '1') setView('download');
     else if (e.key === '2') setView('library');
     else if (e.key === '3' || e.key === ',') setView('settings');
@@ -1221,6 +1483,7 @@
     updateQueueChrome();
     await Promise.all([refreshEngine(), loadLibrary()]);
     checkClipboard();
+    updateNetwork();
     urlInput.focus();
 
     // Optional deep-links used by the preview/screenshot tooling

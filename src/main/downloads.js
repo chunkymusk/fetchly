@@ -95,7 +95,7 @@ class DownloadManager extends EventEmitter {
       return this.fail(job, `Can’t write to the download folder: ${err.message}`);
     }
 
-    job.tempDir = path.join(os.tmpdir(), 'fetchly', job.id);
+    job.tempDir = path.join(os.tmpdir(), 'stashr', job.id);
     Object.assign(job, { status: 'starting', progress: 0, phase: '', error: '', speed: null, eta: null });
     this.emitUpdate(job, true);
 

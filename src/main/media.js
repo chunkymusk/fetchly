@@ -1,0 +1,87 @@
+'use strict';
+/**
+ * Local media helpers: thumbnail caching (so the library looks right offline),
+ * probing files that were not downloaded by the app, and frame extraction.
+ */
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+
+const VIDEO_EXT = ['mp4', 'mkv', 'webm', 'mov', 'm4v', 'avi'];
+const AUDIO_EXT = ['mp3', 'm4a', 'opus', 'flac', 'wav', 'ogg', 'aac'];
+const MEDIA_EXT = new Set([...VIDEO_EXT, ...AUDIO_EXT]);
+
+function run(bin, args, timeout = 60000) {
+  return new Promise((resolve) => {
+    execFile(bin, args, { timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) =>
+      resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || '') })
+    );
+  });
+}
+
+/** Downloads a remote thumbnail into the cache. Returns the local path or null. */
+async function cacheRemoteThumb(url, destNoExt) {
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return null;
+    const type = res.headers.get('content-type') || '';
+    const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg';
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 200) return null;
+    const dest = `${destNoExt}.${ext}`;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, buf);
+    return dest;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads duration and whether the file has a real video track (cover art doesn't count). */
+async function probe(ffmpeg, file) {
+  const { stderr } = await run(ffmpeg, ['-hide_banner', '-i', file], 30000);
+  const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
+  const duration = m ? Math.round(+m[1] * 3600 + +m[2] * 60 + +m[3]) : null;
+  const videoLines = stderr.split(/\r?\n/).filter((l) => /Stream #.*Video:/.test(l));
+  const hasVideo = videoLines.some((l) => !/attached pic/.test(l));
+  const hasCover = videoLines.some((l) => /attached pic/.test(l));
+  return { duration, hasVideo, hasCover };
+}
+
+/** Grabs a frame (video) or the embedded cover (audio) as a small JPEG. */
+async function extractThumb(ffmpeg, file, destNoExt, { duration, hasVideo, hasCover }) {
+  if (!ffmpeg || (!hasVideo && !hasCover)) return null;
+  const dest = `${destNoExt}.jpg`;
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const args = ['-hide_banner', '-loglevel', 'error', '-y'];
+  if (hasVideo && duration) args.push('-ss', String(Math.min(30, Math.max(1, duration * 0.1))));
+  args.push('-i', file, '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', dest);
+  const r = await run(ffmpeg, args, 60000);
+  return r.ok && fs.existsSync(dest) ? dest : null;
+}
+
+/** Lists media files in a folder and one level of sub-folders. */
+function listMediaFiles(dir) {
+  const out = [];
+  const walk = (d, depth) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) {
+        if (depth < 1 && !e.name.startsWith('.')) walk(p, depth + 1);
+      } else if (MEDIA_EXT.has(path.extname(e.name).slice(1).toLowerCase()) && !e.name.endsWith('.part')) {
+        out.push(p);
+      }
+    }
+  };
+  walk(dir, 0);
+  return out;
+}
+
+module.exports = { cacheRemoteThumb, probe, extractThumb, listMediaFiles, VIDEO_EXT, AUDIO_EXT };

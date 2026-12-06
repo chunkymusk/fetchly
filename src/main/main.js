@@ -50,7 +50,7 @@ function createWindow() {
     minWidth: 920,
     minHeight: 600,
     show: false,
-    title: 'Fetchly',
+    title: 'Stashr',
     backgroundColor: '#0e0f13',
     icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
     titleBarStyle: 'hidden',
@@ -160,6 +160,60 @@ function updateTaskbarProgress() {
   win.setProgressBar(Math.max(0.01, avg));
 }
 
+/* ------------------------------------------------------------------ */
+/* Library: offline thumbnails and folder import                       */
+/* ------------------------------------------------------------------ */
+
+let thumbsBusy = false;
+async function cacheThumbs(ids) {
+  if (thumbsBusy && !ids) return;
+  if (!ids) thumbsBusy = true;
+  try {
+    const added = await library.cacheThumbs(engine.ffmpegPath(settings.get()), ids);
+    if (added) send('library:changed');
+  } catch (err) {
+    console.error('[thumbs]', err);
+  } finally {
+    if (!ids) thumbsBusy = false;
+  }
+}
+
+let scanBusy = null;
+function scanFolder() {
+  if (scanBusy) return scanBusy;
+  const dir = settings.get().downloadDir;
+  scanBusy = library
+    .scanFolder(dir, engine.ffmpegPath(settings.get()), (p) => send('library:scan', p))
+    .then((added) => {
+      send('library:changed');
+      return added;
+    })
+    .finally(() => {
+      scanBusy = null;
+    });
+  return scanBusy;
+}
+
+/** Brings settings, library and the engine over from the app's old name. */
+function migrateFromFetchly() {
+  const dataDir = app.getPath('userData');
+  const oldDir = path.join(app.getPath('appData'), 'Fetchly');
+  if (samePathish(oldDir, dataDir) || !fs.existsSync(oldDir)) return;
+  if (fs.existsSync(path.join(dataDir, 'settings.json'))) return;
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    for (const name of ['settings.json', 'library.json', 'bin']) {
+      const src = path.join(oldDir, name);
+      if (fs.existsSync(src)) fs.cpSync(src, path.join(dataDir, name), { recursive: true });
+    }
+  } catch (err) {
+    console.error('[migrate]', err);
+  }
+}
+function samePathish(a, b) {
+  return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+}
+
 function wireManager() {
   manager.on('update', (job) => {
     send('downloads:update', job);
@@ -172,6 +226,7 @@ function wireManager() {
   manager.on('complete', (job) => {
     const entry = library.addFromJob(job);
     send('library:changed');
+    cacheThumbs([entry.id]);
     const s = settings.get();
     if (s.notifications && Notification.isSupported()) {
       const n = new Notification({
@@ -303,6 +358,13 @@ function registerIpc() {
     library.remove(id);
     send('library:changed');
   });
+  ipcMain.handle('library:update', (_e, id, patch) => {
+    const item = library.update(id, patch);
+    // Playback position updates are frequent; don't re-render the library for them
+    if (patch && ('title' in patch || 'favorite' in patch || 'watched' in patch)) send('library:changed');
+    return item;
+  });
+  ipcMain.handle('library:scan', () => scanFolder());
   ipcMain.handle('library:removeMissing', () => {
     library.removeMissing();
     send('library:changed');
@@ -320,16 +382,25 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
+  migrateFromFetchly();
   const dataDir = app.getPath('userData');
   settings = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings());
-  library = new Library(path.join(dataDir, 'library.json'));
+  // Moving from Fetchly: adopt the new brand color unless the user picked their own
+  if ((settings.get().brandVersion || 1) < 2) {
+    const s = settings.get();
+    settings.patch({ brandVersion: 2, ...(s.accent === '#6366f1' ? { accent: '#10b981' } : {}) });
+  }
+  library = new Library(path.join(dataDir, 'library.json'), path.join(dataDir, 'thumbs'));
   manager = new DownloadManager(() => settings.get());
   wireManager();
   registerIpc();
 
   if (!isMac) Menu.setApplicationMenu(null);
   createWindow();
-  win.webContents.once('did-finish-load', maybeAutoUpdateEngine);
+  win.webContents.once('did-finish-load', () => {
+    maybeAutoUpdateEngine();
+    setTimeout(() => cacheThumbs(), 3000);
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

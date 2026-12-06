@@ -1,15 +1,14 @@
 {
   "name": "fetchly",
-  "productName": "Fetchly",
-  "version": "1.0.2",
-  "description": "A clean, customizable video & audio downloader for your desktop. Paste a link, pick a quality, done.",
+  "productName": "Stashr",
+  "version": "1.1.0",
+  "description": "Stashr: save videos and music from 1,000+ sites and keep them in a clean offline library.",
   "main": "src/main/main.js",
   "license": "MIT",
-  "author": "Fetchly contributors",
+  "author": "Stashr contributors",
   "homepage": "./",
   "scripts": {
     "start": "electron .",
-    "capture": "electron scripts/capture.js",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",
     "dist:mac": "electron-builder --mac",
@@ -17,8 +16,8 @@
   },
   "build": {
     "appId": "app.fetchly.desktop",
-    "productName": "Fetchly",
-    "copyright": "Copyright © 2026 Fetchly contributors",
+    "productName": "Stashr",
+    "copyright": "Copyright © 2026 Stashr contributors",
     "files": [
       "src/**/*",
       "build/icon.png",
