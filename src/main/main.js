@@ -1,0 +1,347 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Notification, Menu } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { JsonStore } = require('./store');
+const { defaultSettings } = require('./defaults');
+const { DownloadManager } = require('./downloads');
+const { Library } = require('./library');
+const engine = require('./engine');
+
+const isMac = process.platform === 'darwin';
+const ENGINE_CHECK_INTERVAL = 3 * 24 * 60 * 60 * 1000; // 3 days
+
+let win = null;
+let settings;
+let library;
+let manager;
+let engineBusy = null;
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+}
+
+app.setAppUserModelId('app.fetchly.desktop');
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function isHttpUrl(value) {
+  try {
+    const u = new URL(String(value));
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Window                                                              */
+/* ------------------------------------------------------------------ */
+
+function createWindow() {
+  const b = settings.get().windowBounds || {};
+  win = new BrowserWindow({
+    width: b.width || 1200,
+    height: b.height || 780,
+    x: b.x,
+    y: b.y,
+    minWidth: 920,
+    minHeight: 600,
+    show: false,
+    title: 'Fetchly',
+    backgroundColor: '#0e0f13',
+    icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
+    titleBarStyle: 'hidden',
+    ...(isMac
+      ? { trafficLightPosition: { x: 18, y: 16 } }
+      : { titleBarOverlay: { color: '#0e0f13', symbolColor: '#9a9ca5', height: 48 } }),
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+
+  if (b.maximized) win.maximize();
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  win.once('ready-to-show', () => win.show());
+
+  // Never navigate away from the app; open external links in the browser
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isHttpUrl(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+
+  const saveBounds = () => {
+    if (!win || win.isDestroyed()) return;
+    const maximized = win.isMaximized();
+    const bounds = maximized ? (settings.get().windowBounds || {}) : win.getBounds();
+    settings.patch({ windowBounds: { ...bounds, maximized } });
+  };
+  win.on('resize', saveBounds);
+  win.on('move', saveBounds);
+  win.on('closed', () => {
+    win = null;
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Engine (yt-dlp) management                                          */
+/* ------------------------------------------------------------------ */
+
+async function engineStatus() {
+  const s = settings.get();
+  return {
+    installed: engine.isInstalled(s),
+    version: await engine.version(s),
+    path: engine.binaryPath(s),
+    custom: !!(s.ytdlpPath || '').trim(),
+    ffmpeg: engine.ffmpegPath(s),
+    busy: !!engineBusy,
+    lastCheck: s.lastEngineCheck,
+  };
+}
+
+function installEngine({ silent = false } = {}) {
+  if (engineBusy) return engineBusy;
+  if (manager.activeCount() > 0 && engine.isInstalled(settings.get())) {
+    return Promise.reject(new Error('Finish or cancel active downloads before updating the engine.'));
+  }
+  let last = 0;
+  send('engine:progress', { state: 'downloading', received: 0, total: 0, silent });
+  engineBusy = engine
+    .install(({ received, total }) => {
+      const now = Date.now();
+      if (now - last > 120) {
+        last = now;
+        send('engine:progress', { state: 'downloading', received, total, silent });
+      }
+    })
+    .then(async () => {
+      settings.patch({ lastEngineCheck: Date.now() });
+      const status = await engineStatus();
+      send('engine:progress', { state: 'done', silent, status });
+      return status;
+    })
+    .catch((err) => {
+      send('engine:progress', { state: 'error', message: err.message, silent });
+      throw err;
+    })
+    .finally(() => {
+      engineBusy = null;
+    });
+  return engineBusy;
+}
+
+function maybeAutoUpdateEngine() {
+  const s = settings.get();
+  if ((s.ytdlpPath || '').trim()) return; // user manages their own binary
+  if (!engine.isInstalled(s)) {
+    installEngine().catch(() => {});
+  } else if (s.autoUpdateEngine && Date.now() - (s.lastEngineCheck || 0) > ENGINE_CHECK_INTERVAL) {
+    installEngine({ silent: true }).catch(() => {});
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Downloads → library, notifications and taskbar progress             */
+/* ------------------------------------------------------------------ */
+
+function updateTaskbarProgress() {
+  if (!win || win.isDestroyed()) return;
+  const active = manager.list().filter((j) => ['starting', 'downloading', 'processing'].includes(j.status));
+  if (!active.length) return win.setProgressBar(-1);
+  const avg = active.reduce((sum, j) => sum + (j.progress || 0), 0) / active.length;
+  win.setProgressBar(Math.max(0.01, avg));
+}
+
+function wireManager() {
+  manager.on('update', (job) => {
+    send('downloads:update', job);
+    updateTaskbarProgress();
+  });
+  manager.on('removed', (id) => {
+    send('downloads:removed', id);
+    updateTaskbarProgress();
+  });
+  manager.on('complete', (job) => {
+    const entry = library.addFromJob(job);
+    send('library:changed');
+    const s = settings.get();
+    if (s.notifications && Notification.isSupported()) {
+      const n = new Notification({
+        title: 'Download complete',
+        body: job.title,
+        silent: false,
+      });
+      n.on('click', () => shell.showItemInFolder(entry.filePath));
+      n.show();
+    }
+    if (win && !win.isFocused() && isMac) app.dock.bounce('informational');
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* IPC                                                                 */
+/* ------------------------------------------------------------------ */
+
+function registerIpc() {
+  ipcMain.handle('app:info', () => ({
+    version: app.getVersion(),
+    platform: process.platform,
+    dataDir: app.getPath('userData'),
+  }));
+
+  ipcMain.handle('settings:get', () => settings.get());
+  ipcMain.handle('settings:set', (_e, patch) => {
+    const allowed = Object.keys(defaultSettings());
+    const clean = {};
+    for (const [k, v] of Object.entries(patch || {})) if (allowed.includes(k)) clean[k] = v;
+    if ('concurrency' in clean) clean.concurrency = Math.min(6, Math.max(1, parseInt(clean.concurrency, 10) || 2));
+    const next = settings.patch(clean);
+    if ('concurrency' in clean) manager.pump();
+    return next;
+  });
+  ipcMain.handle('settings:reset', () => {
+    const keep = { windowBounds: settings.get().windowBounds, lastEngineCheck: settings.get().lastEngineCheck };
+    return settings.set({ ...defaultSettings(), ...keep });
+  });
+
+  ipcMain.handle('dialog:chooseFolder', async (_e, current) => {
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Choose download folder',
+      defaultPath: current || settings.get().downloadDir,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return res.canceled ? null : res.filePaths[0];
+  });
+  ipcMain.handle('dialog:chooseFile', async (_e, title) => {
+    const res = await dialog.showOpenDialog(win, { title: title || 'Choose file', properties: ['openFile'] });
+    return res.canceled ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('window:overlay', (_e, { color, symbolColor }) => {
+    if (!win || isMac || typeof win.setTitleBarOverlay !== 'function') return;
+    try {
+      win.setTitleBarOverlay({ color, symbolColor, height: 48 });
+      win.setBackgroundColor(color);
+    } catch {
+      /* unsupported on this platform */
+    }
+  });
+
+  ipcMain.handle('clipboard:read', async () => String((await clipboard.readText()) || '').trim());
+
+  ipcMain.handle('shell:openExternal', (_e, url) => {
+    if (isHttpUrl(url)) shell.openExternal(url);
+  });
+  ipcMain.handle('shell:openFolder', (_e, dir) => {
+    const target = dir || settings.get().downloadDir;
+    fs.mkdirSync(target, { recursive: true });
+    return shell.openPath(target);
+  });
+  ipcMain.handle('shell:openDataFolder', () => shell.openPath(app.getPath('userData')));
+
+  // Engine
+  ipcMain.handle('engine:status', () => engineStatus());
+  ipcMain.handle('engine:install', () => installEngine());
+
+  // Info lookup
+  ipcMain.handle('info:fetch', async (_e, url) => {
+    if (!isHttpUrl(url)) throw new Error('That doesn’t look like a valid link.');
+    const s = settings.get();
+    if (!engine.isInstalled(s)) {
+      if (engineBusy) await engineBusy;
+      else throw new Error('The download engine isn’t installed yet. Open Settings → Download engine.');
+    }
+    return engine.getInfo(settings.get(), url);
+  });
+
+  // Downloads
+  ipcMain.handle('downloads:list', () => manager.list());
+  ipcMain.handle('downloads:add', (_e, items, opts) => {
+    const valid = (Array.isArray(items) ? items : []).filter((i) => i && isHttpUrl(i.url));
+    if (!valid.length) throw new Error('Nothing to download.');
+    return manager.add(valid, opts || {});
+  });
+  ipcMain.handle('downloads:cancel', (_e, id) => manager.cancel(id));
+  ipcMain.handle('downloads:retry', (_e, id) => manager.retry(id));
+  ipcMain.handle('downloads:remove', (_e, id) => manager.remove(id));
+  ipcMain.handle('downloads:clearFinished', () => manager.clearFinished());
+  ipcMain.handle('downloads:open', (_e, id) => {
+    const job = manager.jobs.get(id);
+    if (job && job.filePath) return shell.openPath(job.filePath);
+  });
+  ipcMain.handle('downloads:reveal', (_e, id) => {
+    const job = manager.jobs.get(id);
+    if (job && job.filePath) shell.showItemInFolder(job.filePath);
+  });
+
+  // Library
+  ipcMain.handle('library:list', () => library.list());
+  ipcMain.handle('library:open', (_e, id) => {
+    const item = library.get(id);
+    if (item) return shell.openPath(item.filePath);
+  });
+  ipcMain.handle('library:reveal', (_e, id) => {
+    const item = library.get(id);
+    if (item) shell.showItemInFolder(item.filePath);
+  });
+  ipcMain.handle('library:remove', (_e, id) => {
+    library.remove(id);
+    send('library:changed');
+  });
+  ipcMain.handle('library:trash', async (_e, id) => {
+    const item = library.get(id);
+    if (!item) return;
+    if (fs.existsSync(item.filePath)) await shell.trashItem(item.filePath);
+    library.remove(id);
+    send('library:changed');
+  });
+  ipcMain.handle('library:removeMissing', () => {
+    library.removeMissing();
+    send('library:changed');
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Lifecycle                                                           */
+/* ------------------------------------------------------------------ */
+
+app.on('second-instance', () => {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+});
+
+app.whenReady().then(() => {
+  const dataDir = app.getPath('userData');
+  settings = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings());
+  library = new Library(path.join(dataDir, 'library.json'));
+  manager = new DownloadManager(() => settings.get());
+  wireManager();
+  registerIpc();
+
+  if (!isMac) Menu.setApplicationMenu(null);
+  createWindow();
+  win.webContents.once('did-finish-load', maybeAutoUpdateEngine);
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (!isMac) app.quit();
+});
+
+app.on('before-quit', () => {
+  if (manager) manager.cancelAll();
+  if (settings) settings.flush();
+  if (library) library.flush();
+});

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-density="comfortable">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' https: data: file:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fetchly</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand drag">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="var(--accent)"/><path d="M16 8.5v11m0 0-4.5-4.5m4.5 4.5 4.5-4.5M10 23.5h12" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <span class="brand-name">Fetchly</span>
+      </div>
+
+      <nav class="nav" aria-label="Main">
+        <button class="nav-item active" data-view="download" title="Download (Ctrl+1)">
+          <span class="nav-icon" data-icon="download"></span><span>Download</span><span class="nav-badge" id="badge-active" hidden></span>
+        </button>
+        <button class="nav-item" data-view="library" title="Library (Ctrl+2)">
+          <span class="nav-icon" data-icon="library"></span><span>Library</span><span class="nav-count" id="badge-library"></span>
+        </button>
+        <button class="nav-item" data-view="settings" title="Settings (Ctrl+3)">
+          <span class="nav-icon" data-icon="settings"></span><span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <button class="engine-pill" id="engine-pill" title="Download engine status">
+          <span class="dot"></span><span class="engine-text">Checking engine…</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="topbar drag"><span class="topbar-title" id="topbar-title">Download</span></div>
+
+      <div class="views">
+        <!-- DOWNLOAD -->
+        <section class="view active" id="view-download">
+          <div class="container">
+            <header class="page-head">
+              <h1>What do you want to save?</h1>
+              <p class="muted">Paste a link from YouTube, Vimeo, TikTok, SoundCloud, X and 1,000+ other sites.</p>
+            </header>
+
+            <div class="clip-chip" id="clip-chip" hidden>
+              <span data-icon="clipboard"></span>
+              <span class="clip-text">Link found in clipboard: <b id="clip-url"></b></span>
+              <button class="btn btn-sm btn-soft" id="clip-use">Use link</button>
+              <button class="icon-btn sm" id="clip-dismiss" title="Dismiss"><span data-icon="x"></span></button>
+            </div>
+
+            <form class="url-bar" id="url-form" autocomplete="off">
+              <span class="url-icon" data-icon="link"></span>
+              <input id="url-input" type="text" placeholder="https://www.youtube.com/watch?v=…" spellcheck="false" aria-label="Video link">
+              <button type="button" class="btn btn-ghost" id="paste-btn" title="Paste from clipboard"><span data-icon="clipboard"></span>Paste</button>
+              <button type="submit" class="btn btn-primary" id="fetch-btn"><span class="btn-label">Fetch</span><span data-icon="arrowRight"></span></button>
+            </form>
+
+            <div id="preview"></div>
+
+            <section class="queue">
+              <div class="section-head">
+                <h2>Downloads <span class="count" id="queue-count"></span></h2>
+                <div class="section-actions">
+                  <button class="btn btn-sm btn-ghost" id="open-folder-btn"><span data-icon="folder"></span>Open folder</button>
+                  <button class="btn btn-sm btn-ghost" id="clear-finished-btn" hidden>Clear finished</button>
+                </div>
+              </div>
+              <div class="queue-list" id="queue-list"></div>
+              <div class="empty" id="queue-empty">
+                <div class="empty-icon" data-icon="inbox"></div>
+                <p class="empty-title">No downloads yet</p>
+                <p class="muted">Paste a link above, or drag one onto this window.</p>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- LIBRARY -->
+        <section class="view" id="view-library">
+          <div class="container wide">
+            <header class="page-head row">
+              <div>
+                <h1>Library</h1>
+                <p class="muted" id="library-stats">Everything you’ve downloaded.</p>
+              </div>
+            </header>
+
+            <div class="toolbar">
+              <label class="search">
+                <span data-icon="search"></span>
+                <input id="lib-search" type="search" placeholder="Search titles, channels, sites…" spellcheck="false">
+              </label>
+              <div class="segmented" id="lib-filter">
+                <button data-value="all" class="active">All</button>
+                <button data-value="video">Video</button>
+                <button data-value="audio">Audio</button>
+              </div>
+              <div class="select-wrap compact">
+                <select id="lib-sort" aria-label="Sort">
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                  <option value="title">Title A–Z</option>
+                  <option value="size">Largest first</option>
+                </select>
+              </div>
+              <div class="segmented icon-only" id="lib-view">
+                <button data-value="grid" title="Grid"><span data-icon="grid"></span></button>
+                <button data-value="list" title="List"><span data-icon="list"></span></button>
+              </div>
+            </div>
+
+            <div id="library-items"></div>
+            <div class="empty" id="library-empty" hidden>
+              <div class="empty-icon" data-icon="library"></div>
+              <p class="empty-title" id="library-empty-title">Your library is empty</p>
+              <p class="muted" id="library-empty-text">Finished downloads show up here.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SETTINGS -->
+        <section class="view" id="view-settings">
+          <div class="container">
+            <header class="page-head">
+              <h1>Settings</h1>
+              <p class="muted">Make Fetchly yours. Changes are saved automatically.</p>
+            </header>
+            <div id="settings-root"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div class="menu" id="menu" hidden></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <div class="drop-overlay" id="drop-overlay" hidden><div><span data-icon="download"></span><p>Drop link to fetch</p></div></div>
+
+  <script src="icons.js"></script>
+  <script src="mock-api.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
