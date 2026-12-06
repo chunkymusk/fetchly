@@ -266,11 +266,18 @@ function downloadArgs(job, settings) {
     a.push('-f', 'bv*+ba/b');
     if (sort.length) a.push('-S', sort.join(','));
     a.push('--merge-output-format', container);
-    if (container !== 'webm') {
+    // MP4 stays plain (one video + one audio track) so every Windows player
+    // plays it with sound: an embedded cover image becomes a second video
+    // track and chapters become a text track, which some players mishandle.
+    if (container === 'mkv') {
       if (settings.embedThumbnail) a.push('--embed-thumbnail');
-      if (settings.subtitles) a.push('--write-subs', '--embed-subs', '--sub-langs', settings.subLangs || 'en');
+      if (settings.embedChapters) a.push('--embed-chapters');
+    } else {
+      a.push('--no-embed-chapters', '--no-embed-thumbnail');
     }
-    if (settings.embedChapters) a.push('--embed-chapters');
+    if (container !== 'webm' && settings.subtitles) {
+      a.push('--write-subs', '--embed-subs', '--sub-langs', settings.subLangs || 'en');
+    }
   }
   if (settings.embedMetadata) a.push('--embed-metadata');
   if (settings.sponsorblock) a.push('--sponsorblock-remove', 'sponsor,selfpromo,interaction');

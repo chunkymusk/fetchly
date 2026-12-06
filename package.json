@@ -1,7 +1,7 @@
 {
   "name": "fetchly",
   "productName": "Fetchly",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "A clean, customizable video & audio downloader for your desktop. Paste a link, pick a quality, done.",
   "main": "src/main/main.js",
   "license": "MIT",
