@@ -1,7 +1,7 @@
 {
   "name": "fetchly",
   "productName": "Stashr",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Stashr: save videos and music from 1,000+ sites and keep them in a clean offline library.",
   "main": "src/main/main.js",
   "license": "MIT",
@@ -61,8 +61,14 @@
       "icon": "build/icon.png",
       "category": "public.app-category.video",
       "target": [
-        "dmg"
-      ]
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "identity": null
     },
     "dmg": {
       "artifactName": "${productName}-${version}-mac-${arch}.${ext}"
@@ -81,7 +87,8 @@
         "repo": "fetchly",
         "releaseType": "release"
       }
-    ]
+    ],
+    "afterPack": "scripts/adhoc-sign.js"
   },
   "dependencies": {
     "ffmpeg-static": "^5.3.0"

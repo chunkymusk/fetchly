@@ -32,17 +32,19 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Build (unsigned)
+      - name: Build (ad-hoc signed)
         run: npx electron-builder --mac --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-      - name: List build output
-        run: ls -la dist
+      - name: Check signature
+        run: |
+          ls -la dist
+          for app in dist/mac*/Stashr.app; do codesign --verify --deep --strict --verbose=2 "$app"; done
       - name: Upload to the release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "Fetchly $TAG" || true
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "Stashr $TAG" || true
           gh release upload "$TAG" dist/*.dmg --clobber

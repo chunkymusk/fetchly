@@ -56,7 +56,10 @@
 
 **Windows:** download `Stashr-Setup-x.y.z.exe` (or the no-install `Stashr-Portable-x.y.z.exe`) from [**Releases**](../../releases/latest). The app isn't code-signed yet, so SmartScreen may warn you. Click **More info → Run anyway**. Installing over Fetchly upgrades it in place.
 
-**Mac (Apple Silicon):** download `Stashr-x.y.z-mac-arm64.dmg` and drag Stashr into Applications. It isn't notarized yet, so the first time, right-click the app and choose **Open**.
+**Mac (Apple Silicon):** download `Stashr-x.y.z-mac-arm64.dmg`, open it, and drag Stashr into Applications. Stashr isn't notarized by Apple yet, so approve it once:
+1. Open Stashr. macOS says it can't verify the app. Click **Done**.
+2. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Stashr.
+3. Open Stashr again and click **Open Anyway**. After that it opens normally.
 
 On first launch Stashr downloads the yt-dlp engine (about 18 MB), which takes a few seconds.
 
