@@ -37,7 +37,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   mac:
-    needs: test
+    # after Windows, so both upload to the one release it creates (running together made two releases)
+    needs: [test, windows]
     runs-on: macos-latest
     env:
       # true when an Apple Developer ID certificate is stored as repository secrets
