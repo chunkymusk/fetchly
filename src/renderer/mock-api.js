@@ -20,7 +20,7 @@
   };
 
   let settings = {
-    theme: 'dark', accent: '#10b981', density: 'comfortable', libraryView: 'grid', cardSize: 'medium', playInApp: true, resumePlayback: true, autoplayNext: false,
+    theme: 'dark', accent: '#10b981', density: 'comfortable', libraryView: 'grid', cardSize: 'medium', hardwareDecode: true, resumePlayback: true, autoplayNext: false,
     downloadDir: 'C:\\Users\\you\\Downloads\\Stashr', mode: 'video', videoQuality: '1080', videoContainer: 'mp4',
     audioFormat: 'mp3', audioQuality: '0', filenameTemplate: '%(title)s [%(id)s].%(ext)s', concurrency: 2,
     embedThumbnail: true, embedMetadata: true, embedChapters: true, subtitles: false, subLangs: 'en', sponsorblock: false,
@@ -84,6 +84,7 @@
     chooseFolder: async () => null,
     chooseFile: async () => null,
     setTitleBarOverlay: async () => {},
+    relaunch: async () => location.reload(),
     readClipboard: async () => '',
     openExternal: async (u) => window.open(u, '_blank'),
     openFolder: async () => {},
@@ -182,6 +183,9 @@
         error: '',
       };
     },
+    prepareMedia: async (lid) => ({ direct: true, canConvert: true, duration: (library.find((i) => i.id === lid) || {}).duration || 0, streamUrl: '' }),
+    stopStream: async () => {},
+    previewFrame: async (lid) => (library.find((i) => i.id === lid) || {}).thumbUrl || null,
     scanFolder: async () => {
       for (let n = 0; n < 3; n++) {
         emit('library:scan', { done: n, total: 3 });

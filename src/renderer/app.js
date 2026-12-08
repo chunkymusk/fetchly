@@ -117,11 +117,18 @@
   /* ================================================================
      Toasts & menus
      ================================================================ */
-  function toast(message, type = 'info', ms = 3600) {
+  function toast(message, type = 'info', ms = 3600, action = null) {
     const el = document.createElement('div');
     el.className = `toast ${type}`;
     const ic = type === 'success' ? 'check' : type === 'error' ? 'alert' : 'info';
     el.innerHTML = `${icon(ic)}<span>${esc(message)}</span>`;
+    if (action) {
+      const b = document.createElement('button');
+      b.className = 'toast-action';
+      b.textContent = action.label;
+      b.addEventListener('click', () => action.action());
+      el.appendChild(b);
+    }
     $('#toasts').appendChild(el);
     setTimeout(() => {
       el.classList.add('out');
@@ -587,7 +594,7 @@
       case 'processing':
         return b('cancel', 'x', 'Cancel', 'danger');
       case 'done':
-        return b('open', 'play', 'Open') + b('reveal', 'folder', 'Show in folder') + b('remove', 'x', 'Remove from list');
+        return b('open', 'play', 'Play') + b('reveal', 'folder', 'Show in folder') + b('remove', 'x', 'Remove from list');
       default:
         return b('retry', 'refresh', 'Retry') + b('remove', 'x', 'Remove from list');
     }
@@ -614,6 +621,9 @@
         const btn = e.target.closest('[data-act]');
         if (btn) onJobAction(job.id, btn.dataset.act);
       });
+      el.querySelector('.thumb').addEventListener('click', () => {
+        if (state.jobs.get(job.id)?.status === 'done') playDownload(job.id);
+      });
       list.prepend(el);
     }
     const prevStatus = el.dataset.status;
@@ -628,15 +638,28 @@
     err.title = job.details || job.error || '';
     $('.progress > div', el).style.width = `${Math.round((job.progress || 0) * 100)}%`;
     if (prevStatus !== job.status) $('.job-actions', el).innerHTML = jobActions(job);
+    el.classList.toggle('is-done', job.status === 'done');
     updateQueueChrome();
   }
+
+  // Finished downloads play in Stashr's own player (the library entry shares the job's id).
+  async function playDownload(id) {
+    let item = state.library.find((i) => i.id === id);
+    if (!item) {
+      state.library = await api.listLibrary();
+      item = state.library.find((i) => i.id === id);
+    }
+    if (item && !item.missing) openPlayer(item);
+    else toast('That file is no longer in your library', 'error');
+  }
+  api.on('app:play', (id) => playDownload(id));
 
   async function onJobAction(id, act) {
     try {
       if (act === 'cancel') await api.cancelDownload(id);
       else if (act === 'retry') await api.retryDownload(id);
       else if (act === 'remove') await api.removeDownload(id);
-      else if (act === 'open') await api.openDownload(id);
+      else if (act === 'open') await playDownload(id);
       else if (act === 'reveal') await api.revealDownload(id);
     } catch (err) {
       toast(cleanErr(err), 'error');
@@ -850,8 +873,7 @@
 
   function playItem(item) {
     if (!item || item.missing) return;
-    if (state.settings.playInApp) openPlayer(item);
-    else api.openItem(item.id);
+    openPlayer(item);
   }
 
   $('#library-items').addEventListener('click', (e) => {
@@ -879,7 +901,6 @@
     if (!item.missing) {
       items.push({ label: 'Play', icon: 'play', action: () => openPlayer(item) });
       items.push({ label: 'Details', icon: 'info', action: () => openPlayer(item, { details: true }) });
-      items.push({ label: 'Open in default player', icon: 'external', action: () => api.openItem(item.id) });
       items.push({ label: 'Show in folder', icon: 'folder', action: () => api.revealItem(item.id) });
       items.push('-');
     }
@@ -1027,7 +1048,7 @@
   /* ================================================================
      Player
      ================================================================ */
-  const player = { item: null, el: null, lastSave: 0, idle: null, seeking: false, details: null };
+  const player = { item: null, el: null, lastSave: 0, idle: null, seeking: false, details: null, token: 0, compat: false, offset: 0 };
   const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
   const store = {
     get: (k, d) => {
@@ -1059,28 +1080,114 @@
   function playlist() {
     return (state.visible && state.visible.length ? state.visible : state.library).filter((i) => !i.missing);
   }
+  function neighbor(dir) {
+    if (!player.item) return null;
+    const list = playlist();
+    const idx = list.findIndex((i) => i.id === player.item.id);
+    return idx < 0 ? null : list[idx + dir] || null;
+  }
 
   function setIcon(btn, name) {
     const span = $('span', btn) || btn;
     span.innerHTML = icon(name);
   }
 
-  function openPlayer(item, { details = false } = {}) {
+  /* ---- time: in conversion mode the stream starts at player.offset ---- */
+  function curTime() {
+    const el = player.el;
+    if (!el) return 0;
+    if (player.seekTarget != null) return player.seekTarget;
+    return (player.compat ? player.offset : 0) + (el.currentTime || 0);
+  }
+  function curDur() {
+    const el = player.el;
+    if (!el) return 0;
+    if (!player.compat && Number.isFinite(el.duration) && el.duration > 0) return el.duration;
+    return player.duration || player.item?.duration || 0;
+  }
+
+  function seekTo(t, { play = null } = {}) {
+    const el = player.el;
+    const d = curDur();
+    if (!el || !d) return;
+    t = Math.min(Math.max(0, t), Math.max(0, d - 0.3));
+    hideEnd();
+    if (player.compat) {
+      const resume = play ?? !el.paused;
+      player.offset = t;
+      player.seekTarget = t;
+      setSpinner(true);
+      el.src = streamSrc(t);
+      if (resume) el.play().catch(() => {});
+    } else {
+      el.currentTime = t;
+      if (play) el.play().catch(() => {});
+    }
+    syncTime();
+  }
+
+  const streamSrc = (t) => `${player.streamUrl}?t=${t.toFixed(2)}${player.reencode ? '&enc=1' : ''}`;
+  function startCompat(at) {
+    const el = player.el;
+    if (!el || !player.streamUrl) return false;
+    player.compat = true;
+    player.offset = Math.max(0, at || 0);
+    setSpinner(true);
+    el.src = streamSrc(player.offset);
+    if (player.autoplay) el.play().catch(() => {});
+    return true;
+  }
+
+  function showPlayError(decode = false) {
+    const item = player.item;
+    setSpinner(false);
+    const hw = decode && state.settings.hardwareDecode !== false && item?.type !== 'audio';
+    $('#player-media').innerHTML = hw
+      ? `<div class="player-error">${icon('alert')}<b>Your graphics driver couldn’t play this video</b>
+      <div>Software decoding plays it reliably. Stashr will restart and remember your place.</div>
+      <div class="pe-btns"><button class="btn btn-primary" id="player-err-sw">Use software decoding</button>
+      <button class="btn btn-outline" id="player-err-reveal">${icon('folder')}Show in folder</button></div></div>`
+      : `<div class="player-error">${icon('alert')}<b>This file can’t be played</b>
+      <div>The file may be damaged or still downloading (${esc((item?.ext || '').toUpperCase())}).</div>
+      <button class="btn btn-outline" id="player-err-reveal">${icon('folder')}Show in folder</button></div>`;
+    $('#player-err-reveal').addEventListener('click', () => item && api.revealItem(item.id));
+    const sw = $('#player-err-sw');
+    if (sw) {
+      sw.addEventListener('click', async () => {
+        sw.disabled = true;
+        await saveSetting({ hardwareDecode: false });
+        await api.relaunch();
+      });
+    }
+  }
+
+  async function openPlayer(item, { details = false } = {}) {
     closeMenu();
-    if (player.el) savePosition();
+    if (player.el) {
+      savePosition();
+      teardownMedia();
+    }
+    const token = ++player.token;
     player.item = item;
     player.details = null;
-    const list = playlist();
-    const idx = list.findIndex((i) => i.id === item.id);
-    $('#player-prev').disabled = idx <= 0;
-    $('#player-next').disabled = idx < 0 || idx >= list.length - 1;
+    player.compat = false;
+    player.reencode = false;
+    player.resumed = false;
+    player.offset = 0;
+    player.seekTarget = null;
+    player.duration = item.duration || 0;
+    player.autoplay = !details;
+    hideEnd();
+    $('#player-prev').disabled = !neighbor(-1);
+    $('#player-next').disabled = !neighbor(1);
     $('#player-title').textContent = item.title;
-    $('#player-sub').textContent = [item.uploader || siteName(item.extractor, item.url), fmtDuration(item.duration), (item.ext || '').toUpperCase()]
+    $('#player-sub').textContent = [item.uploader || siteName(item.extractor, item.url), fmtDuration(item.duration), resLabel(item.tech?.height)]
       .filter(Boolean)
       .join(' · ');
     $('#player-fav').classList.toggle('on', !!item.favorite);
     $('#pc-marks').innerHTML = '';
     $('#pc-chapter').textContent = '';
+    $('#player-resume').hidden = true;
 
     const media = $('#player-media');
     const isAudio = item.type === 'audio';
@@ -1089,27 +1196,67 @@
       ? `<div class="audio-stage">${item.thumbUrl ? `<div class="audio-bg" style="background-image:url('${esc(item.thumbUrl)}')"></div>` : ''}
           <div class="cover">${icon('music')}${item.thumbUrl ? `<img src="${esc(item.thumbUrl)}" alt="">` : ''}</div>
           <div class="audio-meta"><div class="t">${esc(item.title)}</div><div class="s">${esc(item.uploader || siteName(item.extractor, item.url) || '')}</div></div>
-          <audio ${details ? '' : 'autoplay'} preload="metadata"></audio></div>`
-      : `<video ${details ? '' : 'autoplay'} preload="metadata" ${item.thumbUrl ? `poster="${esc(item.thumbUrl)}"` : ''}></video>`;
+          <audio preload="auto"></audio></div>`
+      : `<video preload="auto" playsinline ${item.thumbUrl ? `poster="${esc(item.thumbUrl)}"` : ''}></video>`;
     const el = $(isAudio ? 'audio' : 'video', media);
     player.el = el;
-    el.src = item.fileUrl;
     el.volume = Number(store.get('volume', 1));
     el.muted = store.get('muted', '0') === '1';
-    el.playbackRate = Number(store.get('speed', 1)) || 1;
+    el.defaultPlaybackRate = el.playbackRate = Number(store.get('speed', 1)) || 1;
     $('#pc-pip').hidden = isAudio || !document.pictureInPictureEnabled;
-    syncControls();
+    wireMedia(el, item, isAudio);
 
+    if ($('#player').hidden) api.setTitleBarOverlay({ color: '#000000', symbolColor: '#d4d6dd' }).catch(() => {});
+    $('#player').hidden = false;
+    setSpinner(true);
+    showChrome();
+    syncControls();
+    setInfoOpen(details || store.get('infoOpen', '0') === '1', false);
+    api.updateItem(item.id, { lastPlayedAt: Date.now() });
+    item.lastPlayedAt = Date.now();
+    updateMediaSession(item);
+
+    let prep = null;
+    try {
+      prep = api.prepareMedia ? await api.prepareMedia(item.id) : null;
+    } catch {
+      prep = null;
+    }
+    if (token !== player.token) return;
+    if (prep?.duration) player.duration = prep.duration;
+    player.streamUrl = prep?.streamUrl || '';
+    player.canConvert = !!prep?.canConvert;
+
+    const pos = item.position || 0;
+    const d = player.duration;
+    player.resumeAt = state.settings.resumePlayback && !item.watched && pos > 5 && (!d || pos < d - 10) ? pos : 0;
+    if (prep && !prep.direct && prep.canConvert) {
+      startCompat(player.resumeAt);
+    } else {
+      el.src = item.fileUrl;
+      if (player.autoplay) el.play().catch(() => {});
+    }
+    if (player.resumeAt) showResume(player.resumeAt);
+  }
+
+  function wireMedia(el, item, isAudio) {
     el.addEventListener('loadedmetadata', () => {
-      const pos = item.position || 0;
-      if (state.settings.resumePlayback && !item.watched && pos > 5 && el.duration && pos < el.duration - 10) {
-        el.currentTime = pos;
-        osd(`Resuming from ${fmtClock(pos)}`);
+      if (player.el !== el) return;
+      // A video whose picture Chromium can't decode loads with no frames: convert it instead.
+      if (!player.compat && !isAudio && el.videoWidth === 0 && player.canConvert && item.tech?.width) {
+        startCompat(player.resumeAt || 0);
+        return;
+      }
+      if (!player.compat && player.resumeAt && !player.resumed) {
+        player.resumed = true;
+        el.currentTime = player.resumeAt;
       }
       syncControls();
       renderChapterMarks();
     });
     el.addEventListener('timeupdate', () => {
+      if (player.el !== el) return;
+      if (player.seekTarget != null && el.currentTime > 0) player.seekTarget = null;
       syncTime();
       const now = Date.now();
       if (now - player.lastSave > 5000) {
@@ -1118,13 +1265,24 @@
       }
     });
     el.addEventListener('progress', syncTime);
+    el.addEventListener('waiting', () => setSpinner(true));
+    for (const ev of ['playing', 'canplay', 'seeked', 'pause']) el.addEventListener(ev, () => setSpinner(false));
+    el.addEventListener('playing', () => {
+      player.seekTarget = null;
+      $('#player').classList.remove('is-paused');
+    });
     el.addEventListener('play', () => {
+      hideEnd();
       syncControls();
       poke();
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
     });
     el.addEventListener('pause', () => {
       syncControls();
       showChrome();
+      savePosition();
+      $('#player').classList.toggle('is-paused', !el.ended);
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
     });
     el.addEventListener('ratechange', syncControls);
     el.addEventListener('volumechange', () => {
@@ -1133,29 +1291,143 @@
       syncControls();
     });
     el.addEventListener('ended', () => {
+      if (player.el !== el) return;
       savePosition(true);
-      if (state.settings.autoplayNext) stepPlayer(1);
+      showEnd();
     });
     el.addEventListener('error', () => {
-      media.innerHTML = `<div class="player-error">${icon('alert')}<div>This file can’t be played here (${esc((item.ext || '').toUpperCase())}).</div>
-        <button class="btn btn-primary" id="player-fallback">${icon('external')}Open in default player</button></div>`;
-      $('#player-fallback').addEventListener('click', () => {
-        api.openItem(item.id);
-        closePlayer();
-      });
+      if (player.el !== el || !el.getAttribute('src')) return;
+      console.warn('[player] media error', player.compat ? 'stream' : 'direct', el.error?.code, el.error?.message);
+      if (player.compat && !player.reencode && !isAudio) {
+        // The copied video stream was rejected too: re-encode it.
+        player.reencode = true;
+        startCompat(player.offset);
+      } else if (!player.compat && player.canConvert && player.streamUrl) {
+        startCompat(curTime() || player.resumeAt || 0);
+      } else showPlayError(el.error?.code === 3);
     });
-    if (!isAudio) {
-      el.addEventListener('click', togglePlay);
-      el.addEventListener('dblclick', toggleFullscreen);
-    }
+  }
 
-    if ($('#player').hidden) api.setTitleBarOverlay({ color: '#000000', symbolColor: '#d4d6dd' }).catch(() => {});
-    $('#player').hidden = false;
+  function teardownMedia() {
+    const el = player.el;
+    if (!el) return;
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+    if (player.compat && api.stopStream) api.stopStream().catch(() => {});
+    player.el = null;
+    clearTimeout(player.endTimer);
+    clearInterval(player.endTick);
+    resetPreview();
+  }
+
+  /* ---- resume chip ---- */
+  let resumeTimer;
+  function showResume(at) {
+    $('#player-resume-text').textContent = `Resumed at ${fmtClock(at)}`;
+    const box = $('#player-resume');
+    box.hidden = false;
+    box.classList.remove('out');
+    clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => {
+      box.classList.add('out');
+      setTimeout(() => (box.hidden = true), 300);
+    }, 6000);
+  }
+  $('#player-restart').addEventListener('click', () => {
+    $('#player-resume').hidden = true;
+    seekTo(0, { play: true });
+    osd('Playing from the start');
+  });
+
+  /* ---- buffering spinner ---- */
+  let spinTimer;
+  function setSpinner(on) {
+    clearTimeout(spinTimer);
+    if (on) spinTimer = setTimeout(() => ($('#player-spin').hidden = false), 250);
+    else $('#player-spin').hidden = true;
+  }
+
+  /* ---- end screen with up next ---- */
+  function showEnd() {
+    $('#player-resume').hidden = true;
+    const next = neighbor(1);
+    const end = $('#player-end');
+    const auto = state.settings.autoplayNext && next;
+    end.innerHTML = `<div class="pe-inner">
+      <button class="pe-replay" data-end="replay">${icon('refresh')}<span>Replay</span></button>
+      ${next ? `<div class="pe-next">
+        <div class="pe-label">${auto ? 'Up next in <b id="pe-count">8</b>' : 'Up next'}</div>
+        <button class="pe-card" data-end="next">
+          <div class="pe-thumb">${next.thumbUrl ? `<img src="${esc(next.thumbUrl)}" alt="">` : icon(next.type === 'audio' ? 'music' : 'film')}<span>${icon('play')}</span></div>
+          <div class="pe-text"><div class="pe-title">${esc(next.title)}</div><div class="pe-sub">${esc([next.uploader, fmtDuration(next.duration)].filter(Boolean).join(' · '))}</div></div>
+        </button>
+        ${auto ? '<button class="pe-cancel" data-end="cancel">Cancel</button>' : ''}
+      </div>` : ''}
+    </div>`;
+    end.hidden = false;
     showChrome();
-    const wantInfo = details || store.get('infoOpen', '0') === '1';
-    setInfoOpen(wantInfo, false);
-    api.updateItem(item.id, { lastPlayedAt: Date.now() });
-    item.lastPlayedAt = Date.now();
+    if (auto) {
+      let n = 8;
+      player.endTick = setInterval(() => {
+        n -= 1;
+        const c = $('#pe-count');
+        if (c) c.textContent = String(n);
+        if (n <= 0) {
+          clearInterval(player.endTick);
+          stepPlayer(1);
+        }
+      }, 1000);
+    }
+  }
+  function hideEnd() {
+    clearInterval(player.endTick);
+    $('#player-end').hidden = true;
+  }
+  $('#player-end').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-end]');
+    if (!b) return;
+    const act = b.dataset.end;
+    if (act === 'replay') seekTo(0, { play: true });
+    else if (act === 'next') stepPlayer(1);
+    else if (act === 'cancel') {
+      clearInterval(player.endTick);
+      b.remove();
+      const l = $('.pe-label', $('#player-end'));
+      if (l) l.textContent = 'Up next';
+    }
+  });
+
+  /* ---- system media controls (keyboard media keys, Windows/macOS overlays) ---- */
+  function updateMediaSession(item) {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: item.title,
+        artist: item.uploader || '',
+        album: 'Stashr',
+        artwork: /^https?:/.test(item.thumbnail || '') ? [{ src: item.thumbnail }] : [],
+      });
+    } catch {
+      /* unsupported */
+    }
+  }
+  if ('mediaSession' in navigator) {
+    const ms = navigator.mediaSession;
+    const set = (a, fn) => {
+      try {
+        ms.setActionHandler(a, fn);
+      } catch {
+        /* unsupported action */
+      }
+    };
+    set('play', () => player.el?.play().catch(() => {}));
+    set('pause', () => player.el?.pause());
+    set('previoustrack', () => stepPlayer(-1));
+    set('nexttrack', () => stepPlayer(1));
+    set('seekbackward', () => seekBy(-10));
+    set('seekforward', () => seekBy(10));
+    set('seekto', (d) => d.seekTime != null && seekTo(d.seekTime));
   }
 
   /* ---- controls ---- */
@@ -1168,7 +1440,7 @@
     setIcon($('#pc-mute'), vol === 0 ? 'volumeX' : vol < 0.5 ? 'volumeLow' : 'volume');
     $('#pc-volume').value = String(vol);
     $('#pc-volume').style.setProperty('--v', `${vol * 100}%`);
-    $('#pc-speed').textContent = `${el.playbackRate}×`;
+    $('#pc-speed').textContent = el.playbackRate === 1 ? '1×' : `${el.playbackRate}×`;
     $('#pc-speed').classList.toggle('on', el.playbackRate !== 1);
     setIcon($('#pc-full'), document.fullscreenElement ? 'minimize' : 'maximize');
     syncTime();
@@ -1177,18 +1449,27 @@
   function syncTime() {
     const el = player.el;
     if (!el || player.seeking) return;
-    const d = el.duration || player.item?.duration || 0;
-    const t = el.currentTime || 0;
+    const d = curDur();
+    const t = Math.min(curTime(), d || Infinity);
     $('#pc-cur').textContent = fmtClock(t);
     $('#pc-dur').textContent = fmtClock(d);
     const pct = d ? (t / d) * 100 : 0;
     $('#pc-fill').style.width = `${pct}%`;
     $('#pc-knob').style.left = `${pct}%`;
     let buf = 0;
-    for (let i = 0; i < el.buffered.length; i++) if (el.buffered.start(i) <= t) buf = Math.max(buf, el.buffered.end(i));
-    $('#pc-buffer').style.width = `${d ? (buf / d) * 100 : 0}%`;
+    const local = el.currentTime || 0;
+    for (let i = 0; i < el.buffered.length; i++) if (el.buffered.start(i) <= local + 0.5) buf = Math.max(buf, el.buffered.end(i));
+    if (player.compat) buf += player.offset;
+    $('#pc-buffer').style.width = `${d ? Math.min(100, (buf / d) * 100) : 0}%`;
     const ch = currentChapter(t);
     $('#pc-chapter').textContent = ch ? ch.title : '';
+    if ('mediaSession' in navigator && d && navigator.mediaSession.setPositionState) {
+      try {
+        navigator.mediaSession.setPositionState({ duration: d, position: Math.min(t, d), playbackRate: el.playbackRate || 1 });
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   function chapters() {
@@ -1196,14 +1477,12 @@
     return c.length > 1 ? c : [];
   }
   function currentChapter(t) {
-    const c = chapters();
     let cur = null;
-    for (const ch of c) if (ch.start <= t + 0.25) cur = ch;
+    for (const ch of chapters()) if (ch.start <= t + 0.25) cur = ch;
     return cur;
   }
   function renderChapterMarks() {
-    const el = player.el;
-    const d = (el && el.duration) || player.item?.duration;
+    const d = curDur();
     $('#pc-marks').innerHTML = d
       ? chapters()
           .filter((c) => c.start > 0)
@@ -1215,6 +1494,7 @@
   function togglePlay() {
     const el = player.el;
     if (!el) return;
+    if (el.ended || !$('#player-end').hidden) return seekTo(0, { play: true });
     if (el.paused) el.play().catch(() => {});
     else el.pause();
     flash(el.paused ? 'pause' : 'play');
@@ -1226,10 +1506,39 @@
     void f.offsetWidth;
     f.classList.add('show');
   }
+
+  // Skipping shows a ripple on that side; repeated taps add up (10, 20, 30 seconds…).
+  const skipState = { dir: 0, total: 0, timer: null };
   function seekBy(sec) {
-    const el = player.el;
-    if (!el || !el.duration) return;
-    el.currentTime = Math.min(el.duration - 0.1, Math.max(0, el.currentTime + sec));
+    if (!player.el || !curDur()) return;
+    const dir = Math.sign(sec);
+    if (skipState.dir !== dir) skipState.total = 0;
+    skipState.dir = dir;
+    skipState.total += Math.abs(sec);
+    const box = $(dir < 0 ? '#player-skip-l' : '#player-skip-r');
+    $(dir < 0 ? '#player-skip-r' : '#player-skip-l').classList.remove('show');
+    $('b', box).textContent = `${skipState.total} seconds`;
+    box.classList.remove('show');
+    void box.offsetWidth;
+    box.classList.add('show');
+    clearTimeout(skipState.timer);
+    skipState.timer = setTimeout(() => {
+      box.classList.remove('show');
+      skipState.total = 0;
+      skipState.dir = 0;
+    }, 700);
+    if (player.compat) {
+      // Restarting the conversion stream on every tap would stutter: wait for the taps to stop.
+      player.pendingSeek = (player.pendingSeek ?? curTime()) + sec;
+      player.seekTarget = Math.min(Math.max(0, player.pendingSeek), curDur());
+      syncTime();
+      clearTimeout(player.compatSeek);
+      player.compatSeek = setTimeout(() => {
+        const t = player.pendingSeek;
+        player.pendingSeek = null;
+        seekTo(t);
+      }, 450);
+    } else seekTo(curTime() + sec);
     showChrome();
     poke();
   }
@@ -1242,6 +1551,38 @@
     syncControls();
   });
 
+  // Click the picture to play or pause. Double-click the left or right side to skip 10 seconds,
+  // the middle to go full screen.
+  $('#player-media').addEventListener('click', (e) => {
+    if (e.target.closest('button, a, .player-error')) return;
+    togglePlay();
+  });
+  $('#player-media').addEventListener('dblclick', (e) => {
+    if (e.target.closest('button, a, .player-error') || player.item?.type === 'audio') return;
+    const r = $('#player-media').getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width;
+    if (x < 0.3 || x > 0.7) {
+      togglePlay(); // undo the single click's toggle
+      seekBy(x < 0.3 ? -10 : 10);
+    } else {
+      togglePlay();
+      toggleFullscreen();
+    }
+  });
+  $('#player-main').addEventListener(
+    'wheel',
+    (e) => {
+      const el = player.el;
+      if (!el || e.target.closest('.pc-pop, .player-end')) return;
+      e.preventDefault();
+      el.muted = false;
+      el.volume = Math.min(1, Math.max(0, el.volume + (e.deltaY < 0 ? 0.05 : -0.05)));
+      osd(`Volume ${Math.round(el.volume * 100)}%`);
+      poke();
+    },
+    { passive: false }
+  );
+
   // Controls fade away while a video plays and the mouse is still.
   function showChrome() {
     $('#player').classList.remove('idle');
@@ -1251,31 +1592,101 @@
     clearTimeout(player.idle);
     player.idle = setTimeout(() => {
       const el = player.el;
-      if (el && !el.paused && player.item?.type !== 'audio' && !player.seeking && !$('#pc').matches(':hover')) $('#player').classList.add('idle');
+      if (el && !el.paused && player.item?.type !== 'audio' && !player.seeking && !$('#pc').matches(':hover') && $('#pc-speed-menu').hidden) {
+        $('#player').classList.add('idle');
+      }
     }, 2600);
   }
   $('#player-main').addEventListener('mousemove', poke);
   $('#player-main').addEventListener('mouseleave', () => player.el && !player.el.paused && poke());
 
-  // Seek bar
+  /* ---- seek bar with frame preview ---- */
   const seekEl = $('#pc-seek');
+  // Hover previews are small frames grabbed by ffmpeg, cached per slice of the timeline.
+  const preview = { cache: new Map(), busy: false, want: null, id: null, shown: null };
+  function resetPreview() {
+    preview.cache = new Map();
+    preview.busy = false;
+    preview.want = null;
+    preview.id = null;
+    preview.shown = null;
+  }
+  function previewFrame(t) {
+    const item = player.item;
+    const img = $('#pc-thumb');
+    const usable = item && item.type !== 'audio' && api.previewFrame;
+    img.hidden = !usable;
+    if (!usable) return;
+    if (preview.id !== item.id) {
+      resetPreview();
+      preview.id = item.id;
+    }
+    const step = Math.max(2, curDur() / 150);
+    const key = Math.round(t / step);
+    const show = (src) => {
+      if (src && preview.shown !== src) {
+        img.src = src;
+        preview.shown = src;
+      }
+      img.classList.toggle('ready', !!src);
+    };
+    if (preview.cache.has(key)) return show(preview.cache.get(key));
+    // Keep the nearest cached frame up while the exact one loads.
+    let near = null;
+    for (let d = 1; d < 6 && !near; d++) near = preview.cache.get(key - d) || preview.cache.get(key + d);
+    if (near) show(near);
+    preview.want = key;
+    if (preview.busy) return;
+    const fetchNext = async () => {
+      const k = preview.want;
+      preview.want = null;
+      preview.busy = true;
+      const id = preview.id;
+      let src = null;
+      try {
+        src = await api.previewFrame(id, k * step);
+      } catch {
+        src = null;
+      }
+      preview.busy = false;
+      if (preview.id !== id) return;
+      preview.cache.set(k, src);
+      if (preview.want == null || preview.want === k) {
+        if (!$('#pc-tip').hidden) show(src);
+      }
+      if (preview.want != null && !preview.cache.has(preview.want)) fetchNext();
+      else if (preview.want != null) show(preview.cache.get(preview.want));
+    };
+    fetchNext();
+  }
+
   const seekTime = (e) => {
     const r = seekEl.getBoundingClientRect();
-    const d = player.el?.duration || 0;
+    const d = curDur();
     return { t: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * d, x: e.clientX - r.left, w: r.width, d };
   };
-  seekEl.addEventListener('mousemove', (e) => {
+  function showTip(e) {
     const { t, x, w, d } = seekTime(e);
     if (!d) return;
     const tip = $('#pc-tip');
     const ch = currentChapter(t);
-    tip.innerHTML = `${ch ? `<span>${esc(ch.title)}</span>` : ''}${fmtClock(t)}`;
+    $('#pc-tip-ch').textContent = ch ? ch.title : '';
+    $('#pc-tip-ch').hidden = !ch;
+    $('#pc-tip-t').textContent = fmtClock(t);
     tip.hidden = false;
-    tip.style.left = `${Math.min(w - tip.offsetWidth / 2, Math.max(tip.offsetWidth / 2, x))}px`;
+    previewFrame(t);
+    const half = tip.offsetWidth / 2;
+    tip.style.left = `${Math.min(w - half, Math.max(half, x))}px`;
+    $('#pc-hover').style.width = `${(t / d) * 100}%`;
+  }
+  seekEl.addEventListener('mousemove', showTip);
+  seekEl.addEventListener('mouseleave', () => {
+    if (player.seeking) return;
+    $('#pc-tip').hidden = true;
+    $('#pc-hover').style.width = '0';
   });
-  seekEl.addEventListener('mouseleave', () => ($('#pc-tip').hidden = true));
   seekEl.addEventListener('pointerdown', (e) => {
-    if (!player.el?.duration) return;
+    if (!curDur() || e.button !== 0) return;
     player.seeking = true;
     seekEl.setPointerCapture(e.pointerId);
     seekEl.classList.add('drag');
@@ -1285,19 +1696,23 @@
       $('#pc-knob').style.left = `${(t / d) * 100}%`;
       $('#pc-cur').textContent = fmtClock(t);
       player.pending = t;
+      showTip(ev);
     };
     move(e);
     const up = () => {
       seekEl.removeEventListener('pointermove', move);
       seekEl.removeEventListener('pointerup', up);
+      seekEl.removeEventListener('pointercancel', up);
       seekEl.classList.remove('drag');
       player.seeking = false;
-      if (player.el && player.pending != null) player.el.currentTime = player.pending;
+      $('#pc-tip').hidden = !seekEl.matches(':hover');
+      if (player.el && player.pending != null) seekTo(player.pending);
       player.pending = null;
       syncTime();
     };
     seekEl.addEventListener('pointermove', move);
     seekEl.addEventListener('pointerup', up);
+    seekEl.addEventListener('pointercancel', up);
   });
 
   $('#pc-play').addEventListener('click', togglePlay);
@@ -1322,6 +1737,7 @@
   function setSpeed(s) {
     if (!player.el) return;
     player.el.playbackRate = s;
+    player.el.defaultPlaybackRate = s;
     store.set('speed', s);
     osd(s === 1 ? 'Normal speed' : `Speed ${s}×`);
   }
@@ -1330,9 +1746,9 @@
     const el = player.el;
     if (!el) return;
     if (!speedMenu.hidden) return (speedMenu.hidden = true);
-    speedMenu.innerHTML = '<div class="pc-pop-h">Playback speed</div>' + SPEEDS.map(
-      (s) => `<button data-speed="${s}" class="${el.playbackRate === s ? 'on' : ''}">${icon('check')}${s === 1 ? 'Normal' : `${s}×`}</button>`
-    ).join('');
+    speedMenu.innerHTML =
+      '<div class="pc-pop-h">Playback speed</div>' +
+      SPEEDS.map((s) => `<button data-speed="${s}" class="${el.playbackRate === s ? 'on' : ''}">${icon('check')}${s === 1 ? 'Normal' : `${s}×`}</button>`).join('');
     speedMenu.hidden = false;
   });
   speedMenu.addEventListener('click', (e) => {
@@ -1465,10 +1881,7 @@
       api.openExternal(a.dataset.ext);
     } else if (a.dataset.seek != null) {
       e.preventDefault();
-      if (player.el) {
-        player.el.currentTime = Number(a.dataset.seek);
-        player.el.play().catch(() => {});
-      }
+      if (player.el) seekTo(Number(a.dataset.seek), { play: true });
     } else if (a.id === 'pi-more') {
       const d = $('#pi-desc');
       d.classList.toggle('open');
@@ -1487,9 +1900,12 @@
 
   function savePosition(ended = false) {
     const { item, el } = player;
-    if (!item || !el || !el.duration) return;
-    const done = ended || el.currentTime / el.duration > 0.92;
-    const patch = done ? { watched: true, position: 0 } : { position: Math.floor(el.currentTime) };
+    const d = curDur();
+    if (!item || !el || !d) return;
+    const t = curTime();
+    if (!ended && t < 1 && !item.position) return;
+    const done = ended || t / d > 0.95 || d - t < 15;
+    const patch = done ? { watched: true, position: 0 } : { position: Math.floor(t) };
     if (done && !item.watched) {
       item.watched = true;
       item.position = 0;
@@ -1506,12 +1922,12 @@
     if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
     savePosition();
     clearTimeout(player.idle);
-    if (player.el) {
-      player.el.pause();
-      player.el.removeAttribute('src');
-      player.el.load();
-    }
+    player.token += 1;
+    teardownMedia();
+    hideEnd();
+    setSpinner(false);
     $('#player-media').innerHTML = '';
+    if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
     $('#player').hidden = true;
     $('#player').classList.remove('idle');
     player.item = null;
@@ -1523,9 +1939,7 @@
 
   function stepPlayer(dir) {
     if (!player.item) return;
-    const list = playlist();
-    const idx = list.findIndex((i) => i.id === player.item.id);
-    const next = list[idx + dir];
+    const next = neighbor(dir);
     if (!next) return;
     savePosition();
     openPlayer(next);
@@ -1536,11 +1950,6 @@
   $('#player-next').addEventListener('click', () => stepPlayer(1));
   $('#player-fav').addEventListener('click', () => player.item && toggleFavorite(player.item));
   $('#player-reveal').addEventListener('click', () => player.item && api.revealItem(player.item.id));
-  $('#player-external').addEventListener('click', () => {
-    if (!player.item) return;
-    api.openItem(player.item.id);
-    closePlayer();
-  });
   document.addEventListener('keydown', (e) => {
     if ($('#player').hidden || e.target.closest?.('input:not([type=range]), textarea') || !$('#dialog').hidden) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1561,10 +1970,10 @@
       togglePlay();
     } else if (e.key === 'ArrowRight') {
       handled();
-      seekBy(5);
+      seekBy(e.shiftKey ? 30 : 5);
     } else if (e.key === 'ArrowLeft') {
       handled();
-      seekBy(-5);
+      seekBy(e.shiftKey ? -30 : -5);
     } else if (k === 'l') {
       handled();
       seekBy(10);
@@ -1589,7 +1998,13 @@
       const i = SPEEDS.indexOf(el.playbackRate);
       const next = SPEEDS[Math.min(SPEEDS.length - 1, Math.max(0, (i < 0 ? 2 : i) + (e.key === '>' ? 1 : -1)))];
       setSpeed(next);
-    } else if (/^[0-9]$/.test(e.key) && el.duration) el.currentTime = (Number(e.key) / 10) * el.duration;
+    } else if (/^[0-9]$/.test(e.key) && curDur()) seekTo((Number(e.key) / 10) * curDur());
+    else if (e.key === 'Home') seekTo(0);
+    else if (e.key === 'End') seekTo(curDur());
+    else if ((e.key === '.' || e.key === ',') && el.paused && !player.compat) {
+      handled();
+      el.currentTime = Math.max(0, el.currentTime + (e.key === '.' ? 1 : -1) / (player.item?.tech?.fps || 30));
+    }
   });
   window.addEventListener('beforeunload', () => savePosition());
 
@@ -1663,9 +2078,9 @@
       title: 'Library and player',
       icon: 'play',
       rows: [
-        { key: 'playInApp', label: 'Play in Stashr', desc: 'Watch and listen in the built-in player. Turn off to use your default player app.', type: 'toggle' },
-        { key: 'resumePlayback', label: 'Resume where you left off', desc: 'Remembers your position in every video.', type: 'toggle' },
-        { key: 'autoplayNext', label: 'Autoplay next', desc: 'Plays the next item in your library when one ends.', type: 'toggle' },
+        { key: 'resumePlayback', label: 'Resume where you left off', desc: 'Saves your spot in every video and song, and picks up there next time.', type: 'toggle' },
+        { key: 'hardwareDecode', label: 'Hardware video decoding', desc: 'Uses your graphics card for smooth, low-power playback. Turn off if some videos won’t play.', type: 'toggle' },
+        { key: 'autoplayNext', label: 'Autoplay next', desc: 'Starts the next item in your library a few seconds after one ends.', type: 'toggle' },
         { key: 'libraryView', label: 'Library layout', type: 'segmented', options: [['grid', 'Grid', 'grid'], ['list', 'List', 'list']] },
         { key: 'cardSize', label: 'Card size', type: 'segmented', options: [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']] },
       ],
@@ -1840,6 +2255,7 @@
       el.addEventListener('change', async () => {
         await saveSetting({ [el.dataset.key]: el.checked });
         if (el.dataset.key === 'subtitles') renderSettings();
+        if (el.dataset.key === 'hardwareDecode') toast('Restart Stashr to apply this change', 'info', 5000, { label: 'Restart now', action: () => api.relaunch() });
       })
     );
     $$('.segmented[data-key]', root).forEach((seg) =>

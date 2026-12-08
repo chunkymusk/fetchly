@@ -18,7 +18,7 @@
 
 ---
 
-> **Beta 1.2.** Stashr (formerly Fetchly) works well, but expect rough edges. If you used Fetchly, your settings and library move over automatically.
+> **Version 1.3.** Stashr (formerly Fetchly) works well, but expect rough edges. If you used Fetchly, your settings and library move over automatically.
 
 ## Features
 
@@ -29,7 +29,10 @@
 - **Download queue.** Parallel downloads, live speed and ETA, cancel and retry, plus taskbar progress.
 
 **Library and player**
-- **Built-in player.** A clean full-window player with a seek bar that shows chapters, speed control, picture-in-picture and full screen. It picks up where you left off, marks things as watched, and can autoplay the next item.
+- **Built-in player for everything.** Every video and song plays inside Stashr, never in another app. Formats the player can't read directly (AVI, WMV, AC-3/DTS audio, WMA and more) are converted on the fly.
+- **Easy seeking.** Hover the seek bar to preview frames, drag to any spot, skip 10 seconds with the buttons, arrow keys or a double-click on either side of the picture, and pick from chapters.
+- **Remembers your spot.** Every video and song resumes where you stopped, with a one-click "Start over". When something ends you get Replay and Up next, with optional autoplay.
+- **Player extras.** Speed control, picture-in-picture, full screen, mouse-wheel volume, and media keys on your keyboard.
 - **Details, even offline.** Each download saves its description, chapters, tags, views, likes and upload date. Open the details panel (I) to read them, click timestamps to jump, and see the file's resolution, frame rate and codecs.
 - **Continue watching.** Videos you started sit at the top of the library, with how much time is left.
 - **Works offline.** Thumbnails are saved locally, so your whole library looks and plays the same with no internet.
@@ -51,11 +54,14 @@
 | `Ctrl+1` / `2` / `3` | Download / Library / Settings |
 | `Ctrl+F` | Search the library |
 | `Space` or `K` | Player: play/pause |
-| `←` `→` / `J` `L` | Player: back/forward 5 s / 10 s |
+| `←` `→` / `J` `L` | Player: back/forward 5 s / 10 s (hold Shift on arrows for 30 s) |
 | `↑` `↓` / `M` | Player: volume / mute |
 | `F` / `I` | Player: full screen / details panel |
 | `N` / `P` | Player: next / previous |
 | `<` `>` / `0`–`9` | Player: speed / jump to 0–90% |
+| `Home` / `End` | Player: jump to start / end |
+| `,` `.` | Player: step one frame (while paused) |
+| Double-click left / right | Player: skip back / forward 10 s |
 | `Esc` | Leave full screen, then close the player |
 
 ## Install

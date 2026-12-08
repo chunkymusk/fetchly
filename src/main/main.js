@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Notification, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Notification, Menu, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { JsonStore } = require('./store');
@@ -8,8 +8,17 @@ const { DownloadManager } = require('./downloads');
 const { Library } = require('./library');
 const engine = require('./engine');
 const media = require('./media');
+const stream = require('./stream');
 
 const isMac = process.platform === 'darwin';
+
+// Some graphics drivers fail on certain videos; the player offers to switch to software decoding.
+try {
+  const saved = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'settings.json'), 'utf8'));
+  if (saved.hardwareDecode === false) app.commandLine.appendSwitch('disable-accelerated-video-decode');
+} catch {
+  /* first run */
+}
 const ENGINE_CHECK_INTERVAL = 3 * 24 * 60 * 60 * 1000; // 3 days
 
 let win = null;
@@ -17,6 +26,11 @@ let settings;
 let library;
 let manager;
 let engineBusy = null;
+
+// Compatibility playback stream (see stream.js); must be registered before the app is ready.
+protocol.registerSchemesAsPrivileged([
+  { scheme: stream.SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+]);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -237,7 +251,13 @@ function wireManager() {
         body: job.title,
         silent: false,
       });
-      n.on('click', () => shell.showItemInFolder(entry.filePath));
+      n.on('click', () => {
+        if (!win) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        send('app:play', entry.id);
+      });
       n.show();
     }
     if (win && !win.isFocused() && isMac) app.dock.bounce('informational');
@@ -291,6 +311,13 @@ function registerIpc() {
     } catch {
       /* unsupported on this platform */
     }
+  });
+
+  ipcMain.handle('app:relaunch', () => {
+    settings.flush();
+    library.flush();
+    app.relaunch();
+    app.exit(0);
   });
 
   ipcMain.handle('clipboard:read', async () => String((await clipboard.readText()) || '').trim());
@@ -388,6 +415,32 @@ function registerIpc() {
     }
     return { meta: item.meta || null, tech: item.tech || null, error };
   });
+  // Decides how the player should load a file: directly, or through the conversion stream.
+  ipcMain.handle('player:prepare', async (_e, id) => {
+    let item = library.get(id);
+    if (!item) return null;
+    const ffmpeg = engine.ffmpegPath(settings.get());
+    if ((!item.tech || !item.duration) && ffmpeg && fs.existsSync(item.filePath)) {
+      const p = await media.probe(ffmpeg, item.filePath);
+      item = library.setFields(id, {
+        tech: { width: p.width, height: p.height, fps: p.fps, vcodec: p.vcodec, acodec: p.acodec, bitrate: p.bitrate },
+        ...(item.duration ? {} : { duration: p.duration }),
+      });
+    }
+    return {
+      direct: stream.canPlayDirect(item.ext, item.tech),
+      canConvert: !!ffmpeg,
+      duration: item.duration || 0,
+      streamUrl: `${stream.SCHEME}://media/${encodeURIComponent(id)}`,
+    };
+  });
+  ipcMain.handle('player:stop', () => stream.stopAll());
+  ipcMain.handle('player:frame', (_e, id, t) => {
+    const item = library.get(id);
+    const ffmpeg = engine.ffmpegPath(settings.get());
+    if (!item || !ffmpeg || item.type === 'audio') return null;
+    return media.frameAt(ffmpeg, item.filePath, Number(t) || 0);
+  });
   ipcMain.handle('library:removeMissing', () => {
     library.removeMissing();
     send('library:changed');
@@ -414,6 +467,7 @@ app.whenReady().then(() => {
     settings.patch({ brandVersion: 2, ...(s.accent === '#6366f1' ? { accent: '#10b981' } : {}) });
   }
   library = new Library(path.join(dataDir, 'library.json'), path.join(dataDir, 'thumbs'));
+  stream.register(protocol, { lookup: (id) => library.get(id), ffmpegPath: () => engine.ffmpegPath(settings.get()) });
   manager = new DownloadManager(() => settings.get());
   wireManager();
   registerIpc();
@@ -435,6 +489,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  stream.stopAll();
   if (manager) manager.cancelAll();
   if (settings) settings.flush();
   if (library) library.flush();

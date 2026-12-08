@@ -10,7 +10,7 @@ function defaultSettings() {
     density: 'comfortable', // comfortable | compact
     libraryView: 'grid', // grid | list
     cardSize: 'medium', // small | medium | large
-    playInApp: true,
+    hardwareDecode: true,
     resumePlayback: true,
     autoplayNext: false,
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; img-src 'self' https: data: file:; media-src 'self' file:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'">
+        content="default-src 'self'; img-src 'self' https: data: file:; media-src 'self' file: stashr-stream:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Stashr</title>
   <link rel="stylesheet" href="styles.css">
@@ -89,7 +89,7 @@
         <!-- LIBRARY -->
         <section class="view" id="view-library">
           <div class="container wide">
-            <header class="page-head row">
+            <header class="page-head split">
               <div>
                 <h1>Library</h1>
                 <p class="muted" id="library-stats">Everything you’ve downloaded.</p>
@@ -164,25 +164,29 @@
         <div class="player-actions">
           <button class="pbtn" id="player-fav" title="Favorite"><span data-icon="star"></span></button>
           <button class="pbtn" id="player-reveal" title="Show in folder"><span data-icon="folder"></span></button>
-          <button class="pbtn" id="player-external" title="Open in default player"><span data-icon="external"></span></button>
           <button class="pbtn" id="player-info-btn" title="Details (I)"><span data-icon="panel"></span></button>
         </div>
       </div>
       <div class="player-media" id="player-media"></div>
       <div class="player-flash" id="player-flash"></div>
+      <div class="player-skip l" id="player-skip-l"><span data-icon="rewind"></span><b></b></div>
+      <div class="player-skip r" id="player-skip-r"><span data-icon="forward"></span><b></b></div>
+      <div class="player-spin" id="player-spin" hidden><i></i></div>
       <div class="player-osd" id="player-osd"></div>
+      <div class="player-resume" id="player-resume" hidden><span id="player-resume-text"></span><button id="player-restart"><span data-icon="refresh"></span>Start over</button></div>
+      <div class="player-end" id="player-end" hidden></div>
       <div class="pc" id="pc">
         <div class="pc-seek" id="pc-seek">
-          <div class="pc-track"><div class="pc-buffer" id="pc-buffer"></div><div class="pc-fill" id="pc-fill"></div><div class="pc-marks" id="pc-marks"></div></div>
+          <div class="pc-track"><div class="pc-buffer" id="pc-buffer"></div><div class="pc-hover" id="pc-hover"></div><div class="pc-fill" id="pc-fill"></div><div class="pc-marks" id="pc-marks"></div></div>
           <div class="pc-knob" id="pc-knob"></div>
-          <div class="pc-tip" id="pc-tip" hidden></div>
+          <div class="pc-tip" id="pc-tip" hidden><img id="pc-thumb" alt=""><div class="pc-tip-ch" id="pc-tip-ch"></div><div class="pc-tip-t" id="pc-tip-t"></div></div>
         </div>
         <div class="pc-row">
           <button class="pbtn" id="player-prev" title="Previous (P)"><span data-icon="skipBack"></span></button>
+          <button class="pbtn pc-skip" id="pc-back" title="Back 10 seconds (J or ←)"><span data-icon="rewind"></span><b>10</b></button>
           <button class="pbtn pc-play" id="pc-play" title="Play (Space)"><span data-icon="play"></span></button>
+          <button class="pbtn pc-skip" id="pc-fwd" title="Forward 10 seconds (L or →)"><span data-icon="forward"></span><b>10</b></button>
           <button class="pbtn" id="player-next" title="Next (N)"><span data-icon="skipForward"></span></button>
-          <button class="pbtn" id="pc-back" title="Back 10 s (J)"><span data-icon="rewind"></span></button>
-          <button class="pbtn" id="pc-fwd" title="Forward 10 s (L)"><span data-icon="forward"></span></button>
           <div class="pc-vol">
             <button class="pbtn" id="pc-mute" title="Mute (M)"><span data-icon="volume"></span></button>
             <input type="range" id="pc-volume" min="0" max="1" step="0.01" aria-label="Volume">

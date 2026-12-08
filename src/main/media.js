@@ -7,8 +7,8 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VIDEO_EXT = ['mp4', 'mkv', 'webm', 'mov', 'm4v', 'avi'];
-const AUDIO_EXT = ['mp3', 'm4a', 'opus', 'flac', 'wav', 'ogg', 'aac'];
+const VIDEO_EXT = ['mp4', 'mkv', 'webm', 'mov', 'm4v', 'avi', 'wmv', 'flv', 'ts', 'mts', 'm2ts', 'mpg', 'mpeg', '3gp'];
+const AUDIO_EXT = ['mp3', 'm4a', 'opus', 'flac', 'wav', 'ogg', 'aac', 'wma', 'aiff', 'alac', 'mka'];
 const MEDIA_EXT = new Set([...VIDEO_EXT, ...AUDIO_EXT]);
 
 function run(bin, args, timeout = 60000) {
@@ -75,6 +75,17 @@ async function extractThumb(ffmpeg, file, destNoExt, { duration, hasVideo, hasCo
   return r.ok && fs.existsSync(dest) ? dest : null;
 }
 
+/** One small JPEG frame at `t` seconds, as a data URL (for the seek bar preview). */
+function frameAt(ffmpeg, file, t, width = 320) {
+  const args = ['-hide_banner', '-loglevel', 'error', '-ss', String(Math.max(0, t || 0)), '-i', file, '-map', '0:v:0', '-frames:v', '1',
+    '-vf', `scale=${width}:-2`, '-q:v', '5', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'];
+  return new Promise((resolve) => {
+    execFile(ffmpeg, args, { encoding: 'buffer', timeout: 8000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, out) =>
+      resolve(!err && out && out.length ? `data:image/jpeg;base64,${out.toString('base64')}` : null)
+    );
+  });
+}
+
 /** Lists media files in a folder and one level of sub-folders. */
 function listMediaFiles(dir) {
   const out = [];
@@ -98,4 +109,4 @@ function listMediaFiles(dir) {
   return out;
 }
 
-module.exports = { cacheRemoteThumb, probe, extractThumb, listMediaFiles, VIDEO_EXT, AUDIO_EXT };
+module.exports = { cacheRemoteThumb, probe, extractThumb, frameAt, listMediaFiles, VIDEO_EXT, AUDIO_EXT };
