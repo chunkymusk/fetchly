@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('api', {
   isMock: false,
   appInfo: invoke('app:info'),
   relaunch: invoke('app:relaunch'),
+  diagnose: invoke('app:diagnose'),
+  uninstall: invoke('app:uninstall'),
 
   getSettings: invoke('settings:get'),
   setSettings: invoke('settings:set'),

@@ -19,6 +19,7 @@ function defaultSettings() {
     mode: 'video', // video | audio
     videoQuality: '1080', // best | 2160 | 1440 | 1080 | 720 | 480 | 360
     videoContainer: 'mp4', // mp4 | mkv | webm
+    videoCodec: 'efficient', // efficient (AV1/VP9, smaller) | compatible (H.264)
     audioFormat: 'mp3', // mp3 | m4a | opus | flac | wav
     audioQuality: '0', // yt-dlp VBR scale, 0 = best
     filenameTemplate: '%(title)s [%(id)s].%(ext)s',

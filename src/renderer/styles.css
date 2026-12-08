@@ -900,3 +900,27 @@ body.platform-win32 .pi-head { padding-right: 146px; }
 .toast-action { margin-left: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: 7px; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 12.5px; }
 .toast-action:hover { filter: brightness(1.15); }
 .player-error .pe-btns { display: flex; gap: 8px; margin-top: 4px; }
+
+/* ---------- Downloads reliability (1.3.1) ---------- */
+.job-note { margin-top: 4px; font-size: 12px; color: var(--text-3); }
+.job-note::before { content: "↻ "; color: var(--accent); }
+.job[data-status="done"] .job-note::before { content: "ⓘ "; }
+.job-error { display: flex; align-items: center; gap: 10px; white-space: normal; }
+.job-error-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-error-actions { display: flex; gap: 10px; flex: none; }
+.link-btn { padding: 0; border: 0; background: none; color: var(--text-2); font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.link-btn:hover { color: var(--text); }
+.diagnose { padding: 6px 18px 14px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--border); }
+.diag-row { display: grid; grid-template-columns: 18px 170px 1fr; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-2); }
+.diag-row b { font-weight: 600; color: var(--text); }
+.diag-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diag-row .i { width: 15px; height: 15px; }
+.diag-row.ok .i { color: var(--success); }
+.diag-row.bad .i { color: var(--danger); }
+.diag-row.bad span { color: var(--danger); white-space: normal; }
+.diag-sum { margin-top: 4px; font-size: 12.5px; font-weight: 600; }
+.diag-sum.ok { color: var(--success); }
+.diag-sum.bad { color: var(--danger); }
+.dialog-text { margin: -4px 0 0; color: var(--text-2); font-size: 13.5px; line-height: 1.5; }
+.dialog-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.dialog-check input { accent-color: var(--accent); width: 15px; height: 15px; }

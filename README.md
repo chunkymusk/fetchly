@@ -18,7 +18,7 @@
 
 ---
 
-> **Version 1.3.** Stashr (formerly Fetchly) works well, but expect rough edges. If you used Fetchly, your settings and library move over automatically.
+> **Version 1.3.1.** Stashr (formerly Fetchly). If you used Fetchly, your settings and library move over automatically.
 
 ## Features
 
@@ -27,6 +27,9 @@
 - **Video or audio.** 4K/1440p/1080p/720p… in MP4, MKV or WebM, or audio-only in MP3, M4A, Opus, FLAC or WAV. Shows estimated file sizes.
 - **Playlists.** Pick which items to download.
 - **Download queue.** Parallel downloads, live speed and ETA, cancel and retry, plus taskbar progress.
+- **Self-healing downloads.** If an attempt fails, Stashr retries on its own: without browser cookies, with other site clients, with any working format, and finally with a freshly updated engine. If your download folder is blocked (for example by macOS privacy settings), it saves to Movies/Videos → Stashr instead and tells you.
+- **Fast and small.** Parallel fragment downloads beat per-connection throttling, and "Smaller files" (on by default) picks AV1/VP9, about half the size of H.264 at the same quality.
+- **Check downloads.** Settings → About runs a real test of the engine, video tools, your save folder and YouTube.
 
 **Library and player**
 - **Built-in player for everything.** Every video and song plays inside Stashr, never in another app. Formats the player can't read directly (AVI, WMV, AC-3/DTS audio, WMA and more) are converted on the fly.
@@ -73,7 +76,13 @@
 2. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Stashr.
 3. Open Stashr again and click **Open Anyway**. After that it opens normally.
 
-On first launch Stashr downloads the yt-dlp engine (about 18 MB), which takes a few seconds.
+On first launch Stashr downloads the yt-dlp engine (about 18 MB), which takes a few seconds. It updates itself daily, since sites change often.
+
+## Uninstall
+
+- **Any platform:** Settings → About → **Uninstall Stashr**. You can choose to also delete settings and the library list. Your downloaded videos and music are always kept.
+- **Windows:** or use Settings → Apps → Installed apps → Stashr → Uninstall.
+- **Mac:** or drag Stashr from Applications to the Trash.
 
 ## Build from source
 

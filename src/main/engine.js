@@ -47,13 +47,36 @@ function ffmpegPath(settings) {
   return null;
 }
 
+/**
+ * Environment for yt-dlp. Stashr's own runtime doubles as the JavaScript engine YouTube
+ * now requires (ELECTRON_RUN_AS_NODE makes the app binary behave like Node.js).
+ */
+function engineEnv() {
+  return { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', ELECTRON_RUN_AS_NODE: '1' };
+}
+
+function jsRuntimeArgs() {
+  return process.versions.electron ? ['--js-runtimes', `node:${process.execPath}`] : [];
+}
+
+/** Arguments every yt-dlp call gets: patient networking and the JS runtime. */
+function baseArgs() {
+  return [
+    '--encoding', 'utf-8', '--no-colors',
+    '--retries', '10', '--extractor-retries', '3', '--fragment-retries', '10',
+    '--file-access-retries', '10', '--socket-timeout', '30',
+    ...jsRuntimeArgs(),
+  ];
+}
+
 function run(bin, args, { timeout = 120000, maxBuffer = 256 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
-    execFile(bin, args, { timeout, maxBuffer, windowsHide: true }, (err, stdout, stderr) => {
+    execFile(bin, args, { timeout, maxBuffer, windowsHide: true, env: engineEnv() }, (err, stdout, stderr) => {
       if (err) {
-        const msg = extractError(stderr) || err.message;
+        const msg = extractError(stderr) || (err.killed ? 'The site took too long to respond.' : err.message);
         const e = new Error(msg);
         e.stderr = stderr;
+        e.kind = classifyError(`${stderr}\n${err.message}`);
         return reject(e);
       }
       resolve({ stdout, stderr });
@@ -68,18 +91,46 @@ function extractError(stderr = '') {
   return humanizeError(errLine);
 }
 
+/**
+ * Sorts a failure into what to do next:
+ *  cookies    – reading browser cookies failed (retry without them)
+ *  permission – the save folder can't be written (use another folder)
+ *  fatal      – nothing will help (private, removed, unsupported, DRM…)
+ *  network    – no connection
+ *  retry      – anything else: try another method
+ */
+function classifyError(text = '') {
+  const t = String(text);
+  if (/Could not copy .*cookie|cookies? database|Failed to decrypt|keyring|DPAPI|Full Disk Access|cookies from browser/i.test(t)) return 'cookies';
+  if (/Operation not permitted|Permission denied|Errno 13|WinError 5\b|Access is denied|EPERM|EACCES|Read-only file system/i.test(t)) return 'permission';
+  if (/Unsupported URL|Private video|has been removed|account .*terminated|This video is DRM|DRM protected|members-only|Join this channel|not available in your country|geo.?restrict|This live event will begin/i.test(t)) return 'fatal';
+  if (/getaddrinfo|Name or service not known|No address associated|Network is unreachable|nodename nor servname/i.test(t)) return 'network';
+  return 'retry';
+}
+
 function humanizeError(line) {
-  let msg = line.replace(/^ERROR:\s*/, '').replace(/^\[[^\]]+\]\s*[\w-]+:\s*/, '');
+  const msg = String(line).replace(/^ERROR:\s*/, '').replace(/^\[[^\]]+\]\s*[\w-]+:\s*/, '');
   if (/Unsupported URL/i.test(msg)) return 'This link isn’t supported. Try a direct link to a video or playlist.';
-  if (/Sign in to confirm your age|age-restricted/i.test(msg))
-    return 'This video is age-restricted. Set “Use cookies from browser” in Settings → Network.';
+  if (/Sign in to confirm your age|age-restricted|inappropriate for some users/i.test(msg))
+    return 'This video is age-restricted, so the site requires a signed-in account.';
   if (/Private video/i.test(msg)) return 'This video is private.';
-  if (/Video unavailable/i.test(msg)) return 'This video is unavailable.';
-  if (/Sign in to confirm you.re not a bot/i.test(msg))
-    return 'The site asked to verify you’re not a bot. Set “Use cookies from browser” in Settings → Network.';
-  if (/Unable to download webpage|getaddrinfo|timed out/i.test(msg))
+  if (/members-only|Join this channel/i.test(msg)) return 'This video is for channel members only.';
+  if (/DRM/i.test(msg)) return 'This video is copy-protected (DRM) and can’t be downloaded.';
+  if (/not available in your country|geo.?restrict/i.test(msg)) return 'This video isn’t available in your country.';
+  if (/This live event will begin|Premieres in/i.test(msg)) return 'This live stream or premiere hasn’t started yet.';
+  if (/Video unavailable|has been removed|terminated/i.test(msg)) return 'This video is unavailable or was removed.';
+  if (/Sign in to confirm you.re not a bot|HTTP Error 429|Too Many Requests/i.test(msg))
+    return 'The site is limiting downloads right now. Try again in a few minutes.';
+  if (/HTTP Error 403|Forbidden/i.test(msg)) return 'The site refused the download after several attempts. Try again later.';
+  if (/Requested format is not available/i.test(msg)) return 'That quality isn’t available for this video.';
+  if (/Could not copy .*cookie|cookies? database|Failed to decrypt|keyring|DPAPI/i.test(msg)) return 'Couldn’t read cookies from your browser.';
+  if (/only works when logged-in|login required|logged in|account credentials|requires authentication/i.test(msg))
+    return 'This video needs a signed-in account on the site, so it can’t be downloaded anonymously.';
+  if (/Operation not permitted|Permission denied|Access is denied|WinError 5\b|EPERM|EACCES/i.test(msg))
+    return 'Stashr isn’t allowed to save to that folder. Pick another folder in Settings → Downloads.';
+  if (/Unable to download webpage|getaddrinfo|timed out|Connection reset|Network is unreachable/i.test(msg))
     return 'Couldn’t reach the site. Check your internet connection.';
-  return msg;
+  return msg.length > 220 ? `${msg.slice(0, 220)}…` : msg;
 }
 
 /** Downloads the latest official yt-dlp release into the app's data folder. */
@@ -112,8 +163,28 @@ async function install(onProgress) {
     throw err;
   }
   if (process.platform !== 'win32') fs.chmodSync(tmp, 0o755);
+  if (process.platform === 'darwin') prepareMacBinary(tmp);
   fs.renameSync(tmp, dest);
   return dest;
+}
+
+/** Makes sure macOS will run the downloaded engine: no quarantine flag and a valid signature. */
+function prepareMacBinary(file) {
+  const { execFileSync } = require('child_process');
+  try {
+    execFileSync('/usr/bin/xattr', ['-c', file], { stdio: 'ignore' });
+  } catch {
+    /* no attributes */
+  }
+  try {
+    execFileSync('/usr/bin/codesign', ['--verify', file], { stdio: 'ignore' });
+  } catch {
+    try {
+      execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', file], { stdio: 'ignore' });
+    } catch {
+      /* best effort */
+    }
+  }
 }
 
 async function version(settings) {
@@ -126,12 +197,16 @@ async function version(settings) {
   }
 }
 
-function networkArgs(settings) {
+const usesCookies = (settings) => !!settings.cookiesBrowser && settings.cookiesBrowser !== 'none';
+function networkArgs(settings, { cookies = true } = {}) {
   const a = [];
   if (settings.proxy && settings.proxy.trim()) a.push('--proxy', settings.proxy.trim());
-  if (settings.cookiesBrowser && settings.cookiesBrowser !== 'none') a.push('--cookies-from-browser', settings.cookiesBrowser);
+  if (cookies && usesCookies(settings)) a.push('--cookies-from-browser', settings.cookiesBrowser);
   return a;
 }
+
+// Other YouTube clients to try when the default one is refused.
+const ALT_CLIENTS = 'youtube:player_client=default,tv,web_safari,mweb';
 
 function pickThumb(e) {
   if (e.thumbnail) return e.thumbnail;
@@ -217,9 +292,39 @@ function normalizeInfo(info, sourceUrl) {
   };
 }
 
+/**
+ * Looks up a link, retrying without browser cookies and with other site clients
+ * before giving up, so a broken cookie setting never blocks a download.
+ */
 async function getInfo(settings, url) {
-  const args = ['-J', '--encoding', 'utf-8', '--flat-playlist', '--no-playlist', '--no-warnings', '--no-colors', ...networkArgs(settings), '--', url];
-  const { stdout } = await run(binaryPath(settings), args, { timeout: 90000 });
+  const attempts = [{ cookies: true }, { cookies: false }, { cookies: false, alt: true }];
+  const other = alternateUrl(url);
+  if (other) attempts.push({ cookies: false, url: other });
+  let lastErr;
+  for (const at of attempts) {
+    if (at.cookies && !usesCookies(settings)) continue;
+    try {
+      return await getInfoOnce(settings, at.url || url, at);
+    } catch (err) {
+      lastErr = err;
+      if (err.kind === 'network' || (err.kind === 'fatal' && !other)) break;
+    }
+  }
+  throw lastErr;
+}
+
+/** Another address for the same video that some sites still serve without an account. */
+function alternateUrl(url) {
+  const vimeo = /^https?:\/\/(?:www\.)?vimeo\.com\/(?:channels\/[^/]+\/|groups\/[^/]+\/videos\/)?(\d+)(?:\/([0-9a-f]+))?/i.exec(url);
+  if (vimeo) return `https://player.vimeo.com/video/${vimeo[1]}${vimeo[2] ? `?h=${vimeo[2]}` : ''}`;
+  return null;
+}
+
+async function getInfoOnce(settings, url, { cookies, alt }) {
+  const args = ['-J', '--flat-playlist', '--no-playlist', '--no-warnings', ...baseArgs(), ...networkArgs(settings, { cookies })];
+  if (alt) args.push('--extractor-args', ALT_CLIENTS);
+  args.push('--', url);
+  const { stdout } = await run(binaryPath(settings), args, { timeout: 120000 });
   let info;
   try {
     info = JSON.parse(stdout);
@@ -269,7 +374,7 @@ function parseMetaLine(line) {
 
 /** Looks up the details of a link without downloading it. */
 async function getDetails(settings, url) {
-  const args = ['--skip-download', '--no-playlist', '--encoding', 'utf-8', '--no-warnings', '--no-colors', '--print', META_TEMPLATE, ...networkArgs(settings), '--', url];
+  const args = ['--skip-download', '--no-playlist', '--no-warnings', '--print', META_TEMPLATE, ...baseArgs(), ...networkArgs(settings, { cookies: false }), '--', url];
   const { stdout } = await run(binaryPath(settings), args, { timeout: 90000 });
   const line = stdout.split(/\r?\n/).find((l) => l.startsWith(META_PREFIX));
   const meta = line && parseMetaLine(line);
@@ -277,13 +382,19 @@ async function getDetails(settings, url) {
   return meta;
 }
 
-function downloadArgs(job, settings) {
+/**
+ * yt-dlp arguments for a download. `strategy` loosens things step by step when an attempt fails:
+ *  cookies: use browser cookies · alt: other site clients · simple: accept any working format
+ */
+function downloadArgs(job, settings, strategy = {}) {
+  const { cookies = true, alt = false, simple = false } = strategy;
   const a = [
     '--newline',
-    '--encoding', 'utf-8',
+    ...baseArgs(),
     '--progress',
-    '--no-colors',
     '--no-playlist',
+    '--concurrent-fragments', '4',
+    '--http-chunk-size', '10M', // avoids per-connection throttling on YouTube
     '--no-simulate',
     '--no-mtime',
     '--trim-filenames', '180',
@@ -294,22 +405,27 @@ function downloadArgs(job, settings) {
     '-P', job.dir,
     '-P', `temp:${job.tempDir}`,
     '-o', settings.filenameTemplate || '%(title)s [%(id)s].%(ext)s',
-    ...networkArgs(settings),
+    ...networkArgs(settings, { cookies }),
   ];
+  if (alt) a.push('--extractor-args', ALT_CLIENTS);
 
   const ffmpeg = ffmpegPath(settings);
   if (ffmpeg) a.push('--ffmpeg-location', ffmpeg);
   if (settings.rateLimit && settings.rateLimit.trim()) a.push('-r', settings.rateLimit.trim());
 
   if (job.mode === 'audio') {
-    a.push('-f', 'ba/b', '-x', '--audio-format', job.audioFormat || 'mp3', '--audio-quality', String(settings.audioQuality ?? '0'));
-    if (settings.embedThumbnail && !['wav'].includes(job.audioFormat)) a.push('--embed-thumbnail');
+    a.push('-f', simple ? 'ba/b/bv*+ba' : 'ba/b', '-x', '--audio-format', job.audioFormat || 'mp3', '--audio-quality', String(settings.audioQuality ?? '0'));
+    if (settings.embedThumbnail && !simple && !['wav'].includes(job.audioFormat)) a.push('--embed-thumbnail');
   } else {
     const container = job.container || 'mp4';
     const sort = [];
     if (job.quality && job.quality !== 'best') sort.push(`res:${job.quality}`);
-    if (container === 'mp4') sort.push('vcodec:h264', 'acodec:m4a');
-    a.push('-f', 'bv*+ba/b');
+    if (container === 'mp4' && !simple) {
+      // Efficient keeps yt-dlp's codec order (AV1 > VP9 > H.264): same quality, far smaller files.
+      if (settings.videoCodec === 'compatible') sort.push('vcodec:h264');
+      sort.push('acodec:m4a');
+    }
+    a.push('-f', simple ? 'bv*+ba/b/bv*/w' : 'bv*+ba/b');
     if (sort.length) a.push('-S', sort.join(','));
     a.push('--merge-output-format', container);
     // MP4 stays plain (one video + one audio track) so every Windows player
@@ -321,12 +437,12 @@ function downloadArgs(job, settings) {
     } else {
       a.push('--no-embed-chapters', '--no-embed-thumbnail');
     }
-    if (container !== 'webm' && settings.subtitles) {
+    if (container !== 'webm' && settings.subtitles && !simple) {
       a.push('--write-subs', '--embed-subs', '--sub-langs', settings.subLangs || 'en');
     }
   }
   if (settings.embedMetadata) a.push('--embed-metadata');
-  if (settings.sponsorblock) a.push('--sponsorblock-remove', 'sponsor,selfpromo,interaction');
+  if (settings.sponsorblock && !simple) a.push('--sponsorblock-remove', 'sponsor,selfpromo,interaction');
 
   a.push('--', job.url);
   return a;
@@ -345,6 +461,10 @@ module.exports = {
   META_PREFIX,
   downloadArgs,
   humanizeError,
+  classifyError,
+  alternateUrl,
+  engineEnv,
+  usesCookies,
   PROGRESS_PREFIX,
   FILE_PREFIX,
 };

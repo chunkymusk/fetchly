@@ -613,10 +613,15 @@
         <div class="job-body">
           <div class="job-title"></div>
           <div class="job-meta"></div>
-          <div class="job-error" hidden></div>
+          <div class="job-note" hidden></div>
+          <div class="job-error" hidden><span class="job-error-text"></span><span class="job-error-actions"></span></div>
           <div class="progress"><div></div></div>
         </div>
         <div class="job-actions"></div>`;
+      el.querySelector('.job-error-actions').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-act]');
+        if (btn) onJobAction(job.id, btn.dataset.act);
+      });
       el.querySelector('.job-actions').addEventListener('click', (e) => {
         const btn = e.target.closest('[data-act]');
         if (btn) onJobAction(job.id, btn.dataset.act);
@@ -634,8 +639,16 @@
     $('.job-meta', el).innerHTML = jobMeta(job);
     const err = $('.job-error', el);
     err.hidden = job.status !== 'error';
-    err.textContent = job.error || '';
+    $('.job-error-text', el).textContent = job.error || '';
     err.title = job.details || job.error || '';
+    if (job.status === 'error' && prevStatus !== 'error') {
+      $('.job-error-actions', el).innerHTML =
+        (job.fix === 'folder' ? '<button class="link-btn" data-act="folder">Choose folder</button>' : '') +
+        (job.details ? '<button class="link-btn" data-act="copy">Copy details</button>' : '');
+    }
+    const note = $('.job-note', el);
+    note.hidden = !job.note || job.status === 'error';
+    note.textContent = job.note || '';
     $('.progress > div', el).style.width = `${Math.round((job.progress || 0) * 100)}%`;
     if (prevStatus !== job.status) $('.job-actions', el).innerHTML = jobActions(job);
     el.classList.toggle('is-done', job.status === 'done');
@@ -661,6 +674,17 @@
       else if (act === 'remove') await api.removeDownload(id);
       else if (act === 'open') await playDownload(id);
       else if (act === 'reveal') await api.revealDownload(id);
+      else if (act === 'copy') {
+        const j = state.jobs.get(id);
+        await navigator.clipboard.writeText(`${j?.error || ''}\n\n${j?.details || ''}\n\nLink: ${j?.url || ''}`);
+        toast('Error details copied', 'success', 1800);
+      } else if (act === 'folder') {
+        const dir = await api.chooseFolder(state.settings.downloadDir);
+        if (dir) {
+          await saveSetting({ downloadDir: dir });
+          await api.retryDownload(id);
+        }
+      }
     } catch (err) {
       toast(cleanErr(err), 'error');
     }
@@ -1015,6 +1039,39 @@
   api.on('library:scan', ({ done, total }) => {
     $('.lbl', scanBtn).textContent = `Scanning ${done + 1}/${total}…`;
   });
+
+  /* ---------------- Confirm dialog ---------------- */
+  function confirmDialog({ title, text, checkbox = '', ok = 'OK', danger = false }) {
+    return new Promise((resolve) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'dialog-backdrop';
+      wrap.innerHTML = `<div class="dialog" role="dialog" aria-modal="true">
+        <h3>${esc(title)}</h3><p class="dialog-text">${esc(text)}</p>
+        ${checkbox ? `<label class="dialog-check"><input type="checkbox"> ${esc(checkbox)}</label>` : ''}
+        <div class="dialog-actions"><button class="btn btn-ghost" data-r="0">Cancel</button>
+        <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-r="1">${esc(ok)}</button></div></div>`;
+      document.body.appendChild(wrap);
+      const done = (yes) => {
+        const cb = $('input[type=checkbox]', wrap);
+        wrap.remove();
+        document.removeEventListener('keydown', onKey, true);
+        resolve(yes ? { checked: !!(cb && cb.checked) } : null);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          done(false);
+        }
+      };
+      document.addEventListener('keydown', onKey, true);
+      wrap.addEventListener('mousedown', (e) => e.target === wrap && done(false));
+      wrap.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-r]');
+        if (b) done(b.dataset.r === '1');
+      });
+      setTimeout(() => $('[data-r="1"]', wrap).focus(), 0);
+    });
+  }
 
   /* ---------------- Text dialog (rename) ---------------- */
   function askText(title, value) {
@@ -2049,6 +2106,7 @@
         { key: 'videoContainer', label: 'Video container', desc: 'MP4 plays everywhere. MKV keeps original quality streams.', type: 'select', options: [['mp4', 'MP4 — most compatible'], ['mkv', 'MKV'], ['webm', 'WebM']] },
         { key: 'audioFormat', label: 'Audio format', type: 'select', options: [['mp3', 'MP3'], ['m4a', 'M4A (AAC)'], ['opus', 'Opus'], ['flac', 'FLAC (lossless container)'], ['wav', 'WAV']] },
         { key: 'audioQuality', label: 'Audio quality', type: 'select', options: [['0', 'Best'], ['2', 'High'], ['5', 'Medium'], ['7', 'Small files']] },
+        { key: 'videoCodec', label: 'Smaller files', desc: 'Efficient uses AV1/VP9: about half the size at the same quality, and plays perfectly in Stashr. Compatible uses H.264 for very old players and TVs.', type: 'select', options: [['efficient', 'Efficient — smaller files'], ['compatible', 'Compatible — H.264']] },
         { key: 'concurrency', label: 'Simultaneous downloads', type: 'range', min: 1, max: 6 },
         { key: 'filenameTemplate', label: 'File name pattern', desc: 'Uses yt-dlp output template fields.', type: 'template' },
       ],
@@ -2071,7 +2129,7 @@
       rows: [
         { key: 'rateLimit', label: 'Speed limit', desc: 'Leave empty for unlimited. Example: 5M or 800K', type: 'text', placeholder: 'Unlimited' },
         { key: 'proxy', label: 'Proxy', desc: 'Example: socks5://127.0.0.1:1080', type: 'text', placeholder: 'None', wide: true },
-        { key: 'cookiesBrowser', label: 'Use cookies from browser', desc: 'Helps with age-restricted or members-only videos you can already watch.', type: 'select', options: [['none', 'Don’t use cookies'], ['chrome', 'Chrome'], ['edge', 'Edge'], ['firefox', 'Firefox'], ['brave', 'Brave'], ['opera', 'Opera'], ['vivaldi', 'Vivaldi'], ['safari', 'Safari']] },
+        { key: 'cookiesBrowser', label: 'Use cookies from browser', desc: 'Only for age-restricted or members-only videos. Leave off otherwise — if cookies can’t be read, Stashr continues without them.', type: 'select', options: [['none', 'Don’t use cookies'], ['chrome', 'Chrome'], ['edge', 'Edge'], ['firefox', 'Firefox'], ['brave', 'Brave'], ['opera', 'Opera'], ['vivaldi', 'Vivaldi'], ['safari', 'Safari']] },
       ],
     },
     {
@@ -2171,8 +2229,17 @@
             </div>
           </div>
           <div class="setting">
+            <div class="setting-text"><div class="setting-label">Check downloads</div><div class="setting-desc">Tests the engine, video tools, your save folder and a connection to YouTube.</div></div>
+            <div class="setting-control"><button class="btn btn-sm btn-outline" id="run-diagnose">${icon('check')}Run check</button></div>
+          </div>
+          <div class="diagnose" id="diagnose" hidden></div>
+          <div class="setting">
             <div class="setting-text"><div class="setting-label">Reset settings</div><div class="setting-desc">Restore every option to its default. Your library is kept.</div></div>
-            <div class="setting-control"><button class="btn btn-sm btn-danger" id="reset-settings">Reset</button></div>
+            <div class="setting-control"><button class="btn btn-sm btn-ghost" id="reset-settings">Reset</button></div>
+          </div>
+          <div class="setting">
+            <div class="setting-text"><div class="setting-label">Uninstall Stashr</div><div class="setting-desc">Removes the app from this computer. Your downloaded videos and music are always kept.</div></div>
+            <div class="setting-control"><button class="btn btn-sm btn-danger" id="uninstall-app">${icon('trash')}Uninstall</button></div>
           </div>
         </div>
       </section>`;
@@ -2320,10 +2387,46 @@
     );
     const data = $('#open-data', root);
     if (data) data.addEventListener('click', () => api.openDataFolder());
+    const diag = $('#run-diagnose', root);
+    if (diag)
+      diag.addEventListener('click', async () => {
+        const box = $('#diagnose', root);
+        diag.disabled = true;
+        box.hidden = false;
+        box.innerHTML = `<div class="diag-row">${icon('refresh', 'spin')}<span>Checking… this takes a few seconds</span></div>`;
+        let checks = [];
+        try {
+          checks = await api.diagnose();
+        } catch (err) {
+          checks = [{ label: 'Check', ok: false, detail: cleanErr(err) }];
+        }
+        diag.disabled = false;
+        const allOk = checks.every((c) => c.ok);
+        box.innerHTML =
+          checks
+            .map((c) => `<div class="diag-row ${c.ok ? 'ok' : 'bad'}">${icon(c.ok ? 'check' : 'alert')}<b>${esc(c.label)}</b><span>${esc(c.detail || '')}</span></div>`)
+            .join('') +
+          `<div class="diag-sum ${allOk ? 'ok' : 'bad'}">${allOk ? 'Everything works. Downloads are ready to go.' : 'Something needs attention — see the red items above.'}</div>`;
+      });
+    const uninstall = $('#uninstall-app', root);
+    if (uninstall)
+      uninstall.addEventListener('click', async () => {
+        const res = await confirmDialog({
+          title: 'Uninstall Stashr?',
+          text: 'Stashr will be removed from this computer. Your downloaded videos and music stay where they are.',
+          checkbox: 'Also delete settings, library list and thumbnails',
+          ok: 'Uninstall',
+          danger: true,
+        });
+        if (!res) return;
+        const out = await api.uninstall({ removeData: res.checked });
+        if (out && out.message) toast(out.message, out.ok ? 'info' : 'error', 7000);
+      });
     const reset = $('#reset-settings', root);
     if (reset)
       reset.addEventListener('click', async () => {
-        if (!confirm('Reset all settings to their defaults?')) return;
+        const ok = await confirmDialog({ title: 'Reset all settings?', text: 'Every option goes back to its default. Your library is kept.', ok: 'Reset' });
+        if (!ok) return;
         state.settings = await api.resetSettings();
         applyAppearance();
         renderSettings();

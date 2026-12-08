@@ -11,6 +11,27 @@ const engine = require('./engine');
 const ACTIVE = new Set(['starting', 'downloading', 'processing']);
 const FINISHED = new Set(['done', 'error', 'canceled']);
 
+// Each failed attempt moves one step down this ladder before giving up.
+const STRATEGIES = [
+  { cookies: true }, // as configured
+  { cookies: true, alt: true }, // other site clients
+  { cookies: true, alt: true, simple: true }, // any format that works
+];
+const MAX_ATTEMPTS = 7;
+
+/** True when a file can actually be created in `dir` (catches macOS privacy blocks too). */
+function canWrite(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const probe = path.join(dir, `.stashr-write-test-${process.pid}`);
+    fs.writeFileSync(probe, '');
+    fs.rmSync(probe, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function num(v) {
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
@@ -21,9 +42,17 @@ function num(v) {
  * Emits: 'update' (job), 'removed' (id), 'complete' (job)
  */
 class DownloadManager extends EventEmitter {
-  constructor(getSettings) {
+  /**
+   * @param getSettings   returns current settings
+   * @param opts.fallbackDirs  folders to save into when the chosen one is blocked
+   * @param opts.updateEngine  async () => boolean, refreshes yt-dlp (used once as a last resort)
+   */
+  constructor(getSettings, { fallbackDirs = [], updateEngine = null } = {}) {
     super();
     this.getSettings = getSettings;
+    this.fallbackDirs = fallbackDirs;
+    this.updateEngine = updateEngine;
+    this.engineRefreshed = false;
     this.jobs = new Map();
     this.procs = new Map();
     this.lastEmit = new Map();
@@ -84,24 +113,35 @@ class DownloadManager extends EventEmitter {
     }
   }
 
+  /** Switches the job to the first usable fallback folder. Returns false when there is none. */
+  useFallbackDir(job) {
+    const next = this.fallbackDirs.find((d) => d && path.resolve(d) !== path.resolve(job.dir) && canWrite(d));
+    if (!next) return false;
+    job.savedElsewhere = true;
+    job.dir = next;
+    return true;
+  }
+
   start(job) {
     const settings = this.getSettings();
     if (!engine.isInstalled(settings)) {
-      return this.fail(job, 'The download engine isn’t installed yet. Open Settings → Download engine.');
+      return this.fail(job, 'The download engine is still being set up. It will be ready in a moment — press Retry.');
     }
-    try {
-      fs.mkdirSync(job.dir, { recursive: true });
-    } catch (err) {
-      return this.fail(job, `Can’t write to the download folder: ${err.message}`);
+    if (!canWrite(job.dir) && !this.useFallbackDir(job)) {
+      return this.fail(job, 'Stashr isn’t allowed to save to your download folder. Choose another folder in Settings → Downloads.', '', 'folder');
     }
 
-    job.tempDir = path.join(os.tmpdir(), 'stashr', job.id);
-    Object.assign(job, { status: 'starting', progress: 0, phase: '', error: '', speed: null, eta: null });
+    job.attempt = job.attempt || 0;
+    job.level = job.level || 0;
+    job.tempDir = path.join(os.tmpdir(), 'stashr', `${job.id}-${job.attempt}`);
+    Object.assign(job, { status: 'starting', progress: 0, phase: '', error: '', speed: null, eta: null, filePath: '' });
     this.emitUpdate(job, true);
 
-    const proc = spawn(engine.binaryPath(settings), engine.downloadArgs(job, settings), {
+    const base = STRATEGIES[Math.min(job.level, STRATEGIES.length - 1)];
+    const strategy = { ...base, cookies: base.cookies && !job.noCookies };
+    const proc = spawn(engine.binaryPath(settings), engine.downloadArgs(job, settings, strategy), {
       windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+      env: engine.engineEnv(),
     });
     this.procs.set(job.id, proc);
     const errLines = [];
@@ -131,16 +171,64 @@ class DownloadManager extends EventEmitter {
         } catch {
           /* ignore */
         }
-        Object.assign(job, { status: 'done', progress: 1, total: size, speed: null, eta: null, finishedAt: Date.now() });
+        Object.assign(job, {
+          status: 'done', progress: 1, total: size, speed: null, eta: null, finishedAt: Date.now(),
+          note: job.savedElsewhere ? `Saved in ${job.dir} because your download folder was blocked` : '',
+        });
         this.emitUpdate(job, true);
         this.emit('complete', job);
       } else if (job.status !== 'error') {
-        const errLine = [...errLines].reverse().find((l) => l.startsWith('ERROR:'));
-        this.fail(job, errLine ? engine.humanizeError(errLine) : `Download failed (exit code ${code}).`, errLines.join('\n'));
+        this.recover(job, code, errLines);
         return;
       }
       this.pump();
     });
+  }
+
+  /** Decides how to try again after a failed attempt, or gives up with a clear message. */
+  async recover(job, code, errLines) {
+    const errLine = [...errLines].reverse().find((l) => l.startsWith('ERROR:')) || '';
+    const all = errLines.join('\n');
+    const kind = engine.classifyError(errLine || all);
+    const giveUp = () =>
+      this.fail(job, errLine ? engine.humanizeError(errLine) : `The download stopped unexpectedly (code ${code}).`, all, kind === 'permission' ? 'folder' : '');
+    job.attempt = (job.attempt || 0) + 1;
+    if (job.canceling || job.attempt >= MAX_ATTEMPTS || kind === 'fatal') return giveUp();
+
+    let note = '';
+    if (kind === 'cookies' && !job.noCookies && engine.usesCookies(this.getSettings())) {
+      job.noCookies = true;
+      note = 'Couldn’t read browser cookies — continuing without them';
+    } else if (kind === 'permission') {
+      if (!this.useFallbackDir(job)) return giveUp();
+      note = 'Your download folder is blocked — saving to another folder';
+    } else if (kind === 'network') {
+      if (job.attempt > 2) return giveUp();
+      note = 'Connection dropped — retrying';
+      await new Promise((r) => setTimeout(r, 4000));
+    } else if (job.level < STRATEGIES.length - 1) {
+      job.level += 1;
+      note = `Trying another method (${job.level + 1} of ${STRATEGIES.length})`;
+    } else if (!job.triedAlt && engine.alternateUrl(job.url)) {
+      job.triedAlt = true;
+      job.url = engine.alternateUrl(job.url);
+      job.level = 0;
+      note = 'Trying the site’s player link';
+    } else if (this.updateEngine && !this.engineRefreshed && this.procs.size === 0) {
+      // Sites change often; a fresh engine fixes most remaining failures.
+      this.engineRefreshed = true;
+      Object.assign(job, { status: 'starting', note: 'Updating the download engine and trying again' });
+      this.emitUpdate(job, true);
+      const ok = await this.updateEngine().catch(() => false);
+      if (!ok) return giveUp();
+      job.level = 0;
+      note = 'Engine updated — trying again';
+    } else {
+      return giveUp();
+    }
+    if (job.canceling || job.status === 'canceled') return;
+    job.note = note;
+    this.start(job);
   }
 
   onLine(job, line) {
@@ -162,8 +250,8 @@ class DownloadManager extends EventEmitter {
     }
   }
 
-  fail(job, message, details = '') {
-    Object.assign(job, { status: 'error', error: message, details, speed: null, eta: null });
+  fail(job, message, details = '', fix = '') {
+    Object.assign(job, { status: 'error', error: message, details, fix, note: '', speed: null, eta: null });
     this.emitUpdate(job, true);
     this.pump();
   }
@@ -200,7 +288,11 @@ class DownloadManager extends EventEmitter {
   retry(id) {
     const job = this.jobs.get(id);
     if (!job || !FINISHED.has(job.status)) return;
-    Object.assign(job, { status: 'queued', progress: 0, error: '', details: '', filePath: '', meta: null, dir: this.getSettings().downloadDir });
+    Object.assign(job, {
+      status: 'queued', progress: 0, error: '', details: '', fix: '', note: '', filePath: '', meta: null,
+      dir: this.getSettings().downloadDir, attempt: 0, level: 0, noCookies: false, savedElsewhere: false,
+    });
+    this.engineRefreshed = false;
     this.emitUpdate(job, true);
     this.pump();
   }

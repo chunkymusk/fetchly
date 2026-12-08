@@ -19,7 +19,7 @@ try {
 } catch {
   /* first run */
 }
-const ENGINE_CHECK_INTERVAL = 3 * 24 * 60 * 60 * 1000; // 3 days
+const ENGINE_CHECK_INTERVAL = 24 * 60 * 60 * 1000; // daily: sites change often
 
 let win = null;
 let settings;
@@ -320,6 +320,75 @@ function registerIpc() {
     app.exit(0);
   });
 
+  // Settings → "Check downloads": every step a download needs, tested for real.
+  ipcMain.handle('app:diagnose', async () => {
+    const s = settings.get();
+    const checks = [];
+    const add = (id, label, ok, detail) => checks.push({ id, label, ok, detail });
+    add('engine', 'Download engine', engine.isInstalled(s), (await engine.version(s)) || 'Not installed');
+    const ff = engine.ffmpegPath(s);
+    add('ffmpeg', 'Video tools (FFmpeg)', !!ff && fs.existsSync(ff), ff ? 'Ready' : 'Missing');
+    let writable = false;
+    try {
+      fs.mkdirSync(s.downloadDir, { recursive: true });
+      const probe = path.join(s.downloadDir, '.stashr-check');
+      fs.writeFileSync(probe, '');
+      fs.rmSync(probe, { force: true });
+      writable = true;
+    } catch {
+      /* blocked */
+    }
+    add('folder', 'Save folder', writable, writable ? s.downloadDir : `Can’t save to ${s.downloadDir}${isMac ? ' (allow it in System Settings → Privacy & Security → Files and Folders)' : ''}`);
+    if (engine.isInstalled(s)) {
+      try {
+        const info = await engine.getInfo(s, 'https://www.youtube.com/watch?v=jNQXAC9IVRw');
+        add('site', 'Reach YouTube', true, `Found “${info.title}” (up to ${info.maxHeight || '?'}p)`);
+      } catch (err) {
+        add('site', 'Reach YouTube', false, err.message);
+      }
+    }
+    return checks;
+  });
+
+  // Settings → "Uninstall Stashr". Downloaded videos are never touched.
+  ipcMain.handle('app:uninstall', async (_e, { removeData = false } = {}) => {
+    const exe = process.execPath;
+    const portable = process.env.PORTABLE_EXECUTABLE_FILE;
+    if (!app.isPackaged) return { ok: false, message: 'Uninstall works in the installed app only.' };
+    settings.flush();
+    library.flush();
+    manager.cancelAll();
+    stream.stopAll();
+    const dataDir = app.getPath('userData');
+    if (isMac) {
+      const bundle = exe.replace(/\/Contents\/MacOS\/[^/]+$/, '');
+      try {
+        if (removeData) await shell.trashItem(dataDir).catch(() => {});
+        await shell.trashItem(bundle);
+      } catch (err) {
+        return { ok: false, message: `Couldn’t move Stashr to the Trash: ${err.message}. Drag it from Applications to the Trash instead.` };
+      }
+      app.exit(0);
+      return { ok: true };
+    }
+    if (portable) {
+      if (removeData) await shell.trashItem(dataDir).catch(() => {});
+      shell.showItemInFolder(portable);
+      return { ok: true, portable: true, message: 'This is the portable version: close Stashr and delete the file to remove it.' };
+    }
+    const uninstaller = path.join(path.dirname(exe), 'Uninstall Stashr.exe');
+    if (!fs.existsSync(uninstaller)) return { ok: false, message: 'Uninstaller not found. Use Windows Settings → Apps → Installed apps → Stashr.' };
+    if (removeData) {
+      // Deleted after the app exits, since its files are in use while running.
+      const { spawn } = require('child_process');
+      spawn('cmd.exe', ['/c', `timeout /t 3 /nobreak >nul & rmdir /s /q "${dataDir}"`], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    }
+    const { spawn } = require('child_process');
+    spawn(uninstaller, [], { detached: true, stdio: 'ignore' }).unref();
+    app.exit(0);
+    return { ok: true };
+  });
+
   ipcMain.handle('clipboard:read', async () => String((await clipboard.readText()) || '').trim());
 
   ipcMain.handle('shell:openExternal', (_e, url) => {
@@ -468,7 +537,22 @@ app.whenReady().then(() => {
   }
   library = new Library(path.join(dataDir, 'library.json'), path.join(dataDir, 'thumbs'));
   stream.register(protocol, { lookup: (id) => library.get(id), ffmpegPath: () => engine.ffmpegPath(settings.get()) });
-  manager = new DownloadManager(() => settings.get());
+  // 1.3.1: browser cookies became opt-in for special cases only (they fail on most systems)
+  if ((settings.get().brandVersion || 1) < 3) settings.patch({ brandVersion: 3, cookiesBrowser: 'none' });
+  manager = new DownloadManager(() => settings.get(), {
+    fallbackDirs: [path.join(app.getPath('videos'), 'Stashr'), path.join(app.getPath('home'), 'Stashr Downloads'), path.join(dataDir, 'Downloads')],
+    updateEngine: async () => {
+      if ((settings.get().ytdlpPath || '').trim()) return false;
+      try {
+        await (engineBusy || engine.install(() => {}));
+        settings.patch({ lastEngineCheck: Date.now() });
+        send('engine:progress', { state: 'done', silent: true, status: await engineStatus() });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
   wireManager();
   registerIpc();
 

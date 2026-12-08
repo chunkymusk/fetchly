@@ -21,7 +21,7 @@
 
   let settings = {
     theme: 'dark', accent: '#10b981', density: 'comfortable', libraryView: 'grid', cardSize: 'medium', hardwareDecode: true, resumePlayback: true, autoplayNext: false,
-    downloadDir: 'C:\\Users\\you\\Downloads\\Stashr', mode: 'video', videoQuality: '1080', videoContainer: 'mp4',
+    downloadDir: 'C:\\Users\\you\\Downloads\\Stashr', mode: 'video', videoQuality: '1080', videoContainer: 'mp4', videoCodec: 'efficient',
     audioFormat: 'mp3', audioQuality: '0', filenameTemplate: '%(title)s [%(id)s].%(ext)s', concurrency: 2,
     embedThumbnail: true, embedMetadata: true, embedChapters: true, subtitles: false, subLangs: 'en', sponsorblock: false,
     rateLimit: '', proxy: '', cookiesBrowser: 'none', clipboardWatch: true, notifications: true,
@@ -85,6 +85,8 @@
     chooseFile: async () => null,
     setTitleBarOverlay: async () => {},
     relaunch: async () => location.reload(),
+    diagnose: async () => { await wait(1200); return [{ id: 'engine', label: 'Download engine', ok: true, detail: '2026.12.06' }, { id: 'ffmpeg', label: 'Video tools (FFmpeg)', ok: true, detail: 'Ready' }, { id: 'folder', label: 'Save folder', ok: true, detail: settings.downloadDir }, { id: 'site', label: 'Reach YouTube', ok: true, detail: 'Found “Me at the zoo” (up to 240p)' }]; },
+    uninstall: async () => ({ ok: false, message: 'Uninstall works in the installed app only.' }),
     readClipboard: async () => '',
     openExternal: async (u) => window.open(u, '_blank'),
     openFolder: async () => {},
