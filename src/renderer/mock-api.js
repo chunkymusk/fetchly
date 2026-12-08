@@ -1,5 +1,6 @@
-// Demo backend used only when the UI is opened outside Electron (browser preview,
-// screenshots for the README). The real app always provides window.api via preload.js.
+// Demo backend for the browser preview only (`npm run preview`, README screenshots).
+// It is NOT part of the packaged app: index.html does not load it and electron-builder excludes it.
+// The real app always provides window.api via preload.js.
 (() => {
   if (window.api) return;
 
@@ -87,6 +88,7 @@
     relaunch: async () => location.reload(),
     diagnose: async () => { await wait(1200); return [{ id: 'engine', label: 'Download engine', ok: true, detail: '2026.12.06' }, { id: 'ffmpeg', label: 'Video tools (FFmpeg)', ok: true, detail: 'Ready' }, { id: 'folder', label: 'Save folder', ok: true, detail: settings.downloadDir }, { id: 'site', label: 'Reach YouTube', ok: true, detail: 'Found “Me at the zoo” (up to 240p)' }]; },
     uninstall: async () => ({ ok: false, message: 'Uninstall works in the installed app only.' }),
+    checkAppUpdate: async () => { await wait(600); return { available: false, current: '1.4.0' }; },
     readClipboard: async () => '',
     openExternal: async (u) => window.open(u, '_blank'),
     openFolder: async () => {},

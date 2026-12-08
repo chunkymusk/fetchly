@@ -7,6 +7,8 @@ const { app } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
+const crypto = require('crypto');
+const http = require('./http');
 
 const RELEASE_ASSET = {
   win32: 'yt-dlp.exe',
@@ -93,6 +95,8 @@ function extractError(stderr = '') {
 
 /**
  * Sorts a failure into what to do next:
+ *  ratelimit  – the site answered 429 / Too Many Requests: stop, retrying only makes it worse
+ *  botcheck   – "Sign in to confirm you're not a bot": try one other client, then stop
  *  cookies    – reading browser cookies failed (retry without them)
  *  permission – the save folder can't be written (use another folder)
  *  fatal      – nothing will help (private, removed, unsupported, DRM…)
@@ -105,6 +109,8 @@ function classifyError(text = '') {
   if (/Operation not permitted|Permission denied|Errno 13|WinError 5\b|Access is denied|EPERM|EACCES|Read-only file system/i.test(t)) return 'permission';
   if (/Unsupported URL|Private video|has been removed|account .*terminated|This video is DRM|DRM protected|members-only|Join this channel|not available in your country|geo.?restrict|This live event will begin/i.test(t)) return 'fatal';
   if (/getaddrinfo|Name or service not known|No address associated|Network is unreachable|nodename nor servname/i.test(t)) return 'network';
+  if (/HTTP Error 429|Too Many Requests/i.test(t)) return 'ratelimit';
+  if (/Sign in to confirm you.re not a bot/i.test(t)) return 'botcheck';
   return 'retry';
 }
 
@@ -119,8 +125,10 @@ function humanizeError(line) {
   if (/not available in your country|geo.?restrict/i.test(msg)) return 'This video isn’t available in your country.';
   if (/This live event will begin|Premieres in/i.test(msg)) return 'This live stream or premiere hasn’t started yet.';
   if (/Video unavailable|has been removed|terminated/i.test(msg)) return 'This video is unavailable or was removed.';
-  if (/Sign in to confirm you.re not a bot|HTTP Error 429|Too Many Requests/i.test(msg))
-    return 'The site is limiting downloads right now. Try again in a few minutes.';
+  if (/HTTP Error 429|Too Many Requests/i.test(msg))
+    return 'The site is limiting requests from your connection right now. Wait several minutes before trying again, or switch networks.';
+  if (/Sign in to confirm you.re not a bot/i.test(msg))
+    return 'YouTube wants proof you’re not a bot, which often happens on VPNs and shared networks. Switch VPN server or network, or turn on Settings → Network → Use cookies from browser.';
   if (/HTTP Error 403|Forbidden/i.test(msg)) return 'The site refused the download after several attempts. Try again later.';
   if (/Requested format is not available/i.test(msg)) return 'That quality isn’t available for this video.';
   if (/Could not copy .*cookie|cookies? database|Failed to decrypt|keyring|DPAPI/i.test(msg)) return 'Couldn’t read cookies from your browser.';
@@ -133,19 +141,38 @@ function humanizeError(line) {
   return msg.length > 220 ? `${msg.slice(0, 220)}…` : msg;
 }
 
-/** Downloads the latest official yt-dlp release into the app's data folder. */
-async function install(onProgress) {
+const RELEASE_BASE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download';
+
+/** Finds the SHA-256 listed for `name` in a GNU-style SHA2-256SUMS file. */
+function parseSha256Sums(text, name) {
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = /^([0-9a-fA-F]{64}) [ *](.+?)\s*$/.exec(line);
+    if (m && m[2] === name) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+/**
+ * Downloads the latest official yt-dlp release into the app's data folder and checks its
+ * SHA-256 against the checksum file published with the release before keeping it.
+ */
+async function install(onProgress, { baseUrl = RELEASE_BASE } = {}) {
   const asset = RELEASE_ASSET[process.platform];
   if (!asset) throw new Error(`Unsupported platform: ${process.platform}`);
-  const url = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}`;
   const dest = managedPath();
   const tmp = `${dest}.download`;
   fs.mkdirSync(path.dirname(dest), { recursive: true });
 
-  const res = await fetch(url, { redirect: 'follow' });
+  const sumsRes = await http.fetch(`${baseUrl}/SHA2-256SUMS`, { redirect: 'follow' });
+  if (!sumsRes.ok) throw new Error(`Couldn’t fetch the engine checksum (HTTP ${sumsRes.status}). Try again in a moment.`);
+  const expected = parseSha256Sums(await sumsRes.text(), asset);
+  if (!expected) throw new Error('The release did not list a checksum for this engine, so it was not installed.');
+
+  const res = await http.fetch(`${baseUrl}/${asset}`, { redirect: 'follow' });
   if (!res.ok || !res.body) throw new Error(`Engine download failed (HTTP ${res.status})`);
   const total = Number(res.headers.get('content-length')) || 0;
   let received = 0;
+  const hash = crypto.createHash('sha256');
   const out = fs.createWriteStream(tmp);
   const reader = res.body.getReader();
   try {
@@ -153,6 +180,7 @@ async function install(onProgress) {
       const { done, value } = await reader.read();
       if (done) break;
       received += value.length;
+      hash.update(value);
       if (!out.write(value)) await new Promise((r) => out.once('drain', r));
       if (onProgress) onProgress({ received, total });
     }
@@ -161,6 +189,10 @@ async function install(onProgress) {
     out.destroy();
     fs.rmSync(tmp, { force: true });
     throw err;
+  }
+  if (hash.digest('hex') !== expected) {
+    fs.rmSync(tmp, { force: true });
+    throw new Error('The downloaded engine failed its integrity check, so it was not installed. Try again.');
   }
   if (process.platform !== 'win32') fs.chmodSync(tmp, 0o755);
   if (process.platform === 'darwin') prepareMacBinary(tmp);
@@ -307,7 +339,7 @@ async function getInfo(settings, url) {
       return await getInfoOnce(settings, at.url || url, at);
     } catch (err) {
       lastErr = err;
-      if (err.kind === 'network' || (err.kind === 'fatal' && !other)) break;
+      if (err.kind === 'network' || err.kind === 'ratelimit' || (err.kind === 'fatal' && !other)) break;
     }
   }
   throw lastErr;
@@ -462,6 +494,7 @@ module.exports = {
   downloadArgs,
   humanizeError,
   classifyError,
+  parseSha256Sums,
   alternateUrl,
   engineEnv,
   usesCookies,

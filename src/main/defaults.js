@@ -41,6 +41,8 @@ function defaultSettings() {
     // Behavior
     clipboardWatch: true,
     notifications: true,
+    checkAppUpdates: true,
+    lastAppUpdateCheck: 0,
 
     // Engine
     autoUpdateEngine: true,

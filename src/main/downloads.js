@@ -193,7 +193,9 @@ class DownloadManager extends EventEmitter {
     const giveUp = () =>
       this.fail(job, errLine ? engine.humanizeError(errLine) : `The download stopped unexpectedly (code ${code}).`, all, kind === 'permission' ? 'folder' : '');
     job.attempt = (job.attempt || 0) + 1;
-    if (job.canceling || job.attempt >= MAX_ATTEMPTS || kind === 'fatal') return giveUp();
+    // Rate limits get worse with every retry; a bot check gets one more try with other clients.
+    if (job.canceling || job.attempt >= MAX_ATTEMPTS || kind === 'fatal' || kind === 'ratelimit') return giveUp();
+    if (kind === 'botcheck' && job.level >= 1) return giveUp();
 
     let note = '';
     if (kind === 'cookies' && !job.noCookies && engine.usesCookies(this.getSettings())) {

@@ -18,7 +18,7 @@
 
 ---
 
-> **Version 1.3.1.** Stashr (formerly Fetchly). If you used Fetchly, your settings and library move over automatically.
+> **Version 1.4.0.** Stashr (formerly Fetchly). If you used Fetchly, your settings and library move over automatically. See the [changelog](CHANGELOG.md).
 
 ## Features
 
@@ -76,7 +76,18 @@
 2. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Stashr.
 3. Open Stashr again and click **Open Anyway**. After that it opens normally.
 
-On first launch Stashr downloads the yt-dlp engine (about 18 MB), which takes a few seconds. It updates itself daily, since sites change often.
+On first launch Stashr downloads the yt-dlp engine (about 18 MB) and checks it against the checksums published with the release, which takes a few seconds. It updates itself daily, since sites change often.
+
+Stashr tells you when a new version of the app is out (Settings → Behavior turns this off), but it doesn't install updates by itself: download the new version and install it over the old one.
+
+## If YouTube says it's limiting downloads
+
+Two different problems show up as "the site is limiting downloads", and they have different fixes:
+
+- **"Limiting requests" (HTTP 429):** the site is throttling your connection. Wait several minutes, switch network, or lower **Settings → Downloads → Simultaneous downloads** to 1.
+- **"Confirm you're not a bot":** very common on VPNs and shared networks. Switch to another VPN server (or turn it off for this), then if it persists open YouTube in your browser, play the video, and turn on **Settings → Network → Use cookies from browser**. Chrome-based browsers may show a Keychain prompt; Safari needs Full Disk Access for Stashr. Cookies tie downloads to your account, so use them only when needed.
+
+**Settings → About → Run check** shows which step fails.
 
 ## Uninstall
 
@@ -96,7 +107,10 @@ npm run dist:mac     # build .dmg (run on a Mac)
 ```
 
 Checks:
-- `npx electron scripts/smoke-test.js` runs the download engine end to end without the UI.
+- `npm test` runs the automated tests (no network or Electron window needed).
+- `npm run test:e2e` starts the real app and checks it through the same bridge the UI uses (Linux needs `xvfb`; elsewhere run `npx electron scripts/e2e.js`).
+- `npm run preview` opens the interface in a browser with demo data, handy for UI work.
+- `npx electron scripts/smoke-test.js` runs the download engine end to end without the UI (needs the network).
 - `npx electron scripts/library-test.js <folder>` tests folder import, thumbnails and library edits.
 
 ### Releasing
@@ -108,6 +122,8 @@ npm version patch
 git push --follow-tags
 ```
 
+The Mac build is ad-hoc signed. To produce a notarized build once you have an Apple Developer ID, set `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID` (as repository secrets for the release workflow, or in your shell) and run `npm run dist:mac:signed`.
+
 ### Project page
 
 The landing page lives in [`docs/`](docs/index.html). To turn it on, go to **Settings → Pages → Deploy from branch → `main` / `docs`**.
@@ -116,19 +132,22 @@ The landing page lives in [`docs/`](docs/index.html). To turn it on, go to **Set
 
 ```
 src/
-  main/        Electron main process (engine, queue, library, media, settings, IPC)
+  main/        Electron main process (engine, queue, library, media, settings and their validation, IPC)
   preload.js   Secure bridge exposed to the UI as window.api
   renderer/    UI (plain HTML/CSS/JS, no build step)
+test/          Automated tests (npm test)
 docs/          GitHub Pages landing page
-scripts/       Icon generator and tests
+scripts/       Icon generator, packaging hook, preview server and end-to-end tests
 ```
 
 ## Roadmap
 
 - [x] Windows app
-- [x] macOS build (Apple Silicon, unsigned)
+- [x] macOS build (Apple Silicon, ad-hoc signed)
 - [x] In-app player and offline library
-- [ ] Signed and notarized builds
+- [x] Verified engine downloads, validated settings, automated tests, new-version notice
+- [ ] Signed and notarized builds (support is in place; needs an Apple Developer ID)
+- [ ] Automatic updates (after signing)
 - [ ] Linux AppImage
 - [ ] Mobile app (Android first)
 - [ ] Browser extension: "Send to Stashr"
@@ -140,4 +159,4 @@ Stashr is a front end for yt-dlp. Only download content you own or have permissi
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Bundled and downloaded components keep their own licenses, including FFmpeg's GPL: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

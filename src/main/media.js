@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const http = require('./http');
 
 const VIDEO_EXT = ['mp4', 'mkv', 'webm', 'mov', 'm4v', 'avi', 'wmv', 'flv', 'ts', 'mts', 'm2ts', 'mpg', 'mpeg', '3gp'];
 const AUDIO_EXT = ['mp3', 'm4a', 'opus', 'flac', 'wav', 'ogg', 'aac', 'wma', 'aiff', 'alac', 'mka'];
@@ -23,8 +24,9 @@ function run(bin, args, timeout = 60000) {
 async function cacheRemoteThumb(url, destNoExt) {
   if (!url || !/^https?:\/\//i.test(url)) return null;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    const res = await http.fetch(url, { signal: AbortSignal.timeout(15000) });
     if (!res.ok) return null;
+    if (Number(res.headers.get('content-length')) > 8 * 1024 * 1024) return null; // thumbnails are small
     const type = res.headers.get('content-type') || '';
     const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg';
     const buf = Buffer.from(await res.arrayBuffer());

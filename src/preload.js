@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const invoke = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
 
-const EVENTS = new Set(['downloads:update', 'downloads:removed', 'library:changed', 'library:scan', 'engine:progress', 'app:play']);
+const EVENTS = new Set(['downloads:update', 'downloads:removed', 'library:changed', 'library:scan', 'engine:progress', 'app:play', 'app:update']);
 
 contextBridge.exposeInMainWorld('api', {
   isMock: false,
@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('api', {
   relaunch: invoke('app:relaunch'),
   diagnose: invoke('app:diagnose'),
   uninstall: invoke('app:uninstall'),
+  checkAppUpdate: invoke('app:checkUpdate'),
 
   getSettings: invoke('settings:get'),
   setSettings: invoke('settings:set'),

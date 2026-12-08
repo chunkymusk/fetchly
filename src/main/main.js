@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Notification, Menu, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Notification, Menu, protocol, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { JsonStore } = require('./store');
@@ -9,6 +9,10 @@ const { Library } = require('./library');
 const engine = require('./engine');
 const media = require('./media');
 const stream = require('./stream');
+const http = require('./http');
+const updates = require('./updates');
+const { sanitizeSettings } = require('./settings-schema');
+const { isKnownFolder, samePathish } = require('./folders');
 
 const isMac = process.platform === 'darwin';
 
@@ -26,15 +30,14 @@ let settings;
 let library;
 let manager;
 let engineBusy = null;
+// Program files the user picked in the native file dialog; only these may become the yt-dlp/FFmpeg path.
+const pickedFiles = new Set();
+let updateInfo = null;
 
 // Compatibility playback stream (see stream.js); must be registered before the app is ready.
 protocol.registerSchemesAsPrivileged([
   { scheme: stream.SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
 ]);
-
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-}
 
 app.setAppUserModelId('app.fetchly.desktop');
 
@@ -49,6 +52,13 @@ function isHttpUrl(value) {
   } catch {
     return false;
   }
+}
+
+function knownFolder(dir) {
+  return isKnownFolder(dir, {
+    folders: [settings.get().downloadDir, app.getPath('userData'), ...(manager ? manager.fallbackDirs || [] : [])],
+    files: [...(library ? library.store.get().map((i) => i.filePath) : []), ...(manager ? manager.list().map((j) => j.filePath) : [])],
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -91,6 +101,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
 
   const saveBounds = () => {
     if (!win || win.isDestroyed()) return;
@@ -151,6 +162,21 @@ function installEngine({ silent = false } = {}) {
       engineBusy = null;
     });
   return engineBusy;
+}
+
+async function runUpdateCheck() {
+  const info = await updates.checkForUpdate(app.getVersion());
+  settings.patch({ lastAppUpdateCheck: Date.now() });
+  updateInfo = info.available ? info : null;
+  if (updateInfo) send('app:update', updateInfo);
+  return info;
+}
+
+function maybeCheckAppUpdate() {
+  const s = settings.get();
+  if (!app.isPackaged || !s.checkAppUpdates) return;
+  if (Date.now() - (s.lastAppUpdateCheck || 0) < ENGINE_CHECK_INTERVAL) return;
+  runUpdateCheck().catch(() => {}); // offline or rate-limited: try again next launch
 }
 
 function maybeAutoUpdateEngine() {
@@ -227,9 +253,6 @@ function migrateFromFetchly() {
     console.error('[migrate]', err);
   }
 }
-function samePathish(a, b) {
-  return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-}
 
 function wireManager() {
   manager.on('update', (job) => {
@@ -277,11 +300,10 @@ function registerIpc() {
 
   ipcMain.handle('settings:get', () => settings.get());
   ipcMain.handle('settings:set', (_e, patch) => {
-    const allowed = Object.keys(defaultSettings());
-    const clean = {};
-    for (const [k, v] of Object.entries(patch || {})) if (allowed.includes(k)) clean[k] = v;
-    if ('concurrency' in clean) clean.concurrency = Math.min(6, Math.max(1, parseInt(clean.concurrency, 10) || 2));
+    const { clean, problems } = sanitizeSettings(patch, { current: settings.get(), pickedFiles });
+    if (problems.length) throw new Error(`Setting not saved: ${problems.join('; ')}.`);
     const next = settings.patch(clean);
+    if ('proxy' in clean) http.applyProxy(next.proxy).catch(() => {});
     if ('concurrency' in clean) manager.pump();
     return next;
   });
@@ -300,7 +322,9 @@ function registerIpc() {
   });
   ipcMain.handle('dialog:chooseFile', async (_e, title) => {
     const res = await dialog.showOpenDialog(win, { title: title || 'Choose file', properties: ['openFile'] });
-    return res.canceled ? null : res.filePaths[0];
+    if (res.canceled) return null;
+    pickedFiles.add(res.filePaths[0]);
+    return res.filePaths[0];
   });
 
   ipcMain.handle('window:overlay', (_e, { color, symbolColor }) => {
@@ -389,14 +413,22 @@ function registerIpc() {
     return { ok: true };
   });
 
+  // Update notice: looks at GitHub's latest release and reports; never installs anything.
+  ipcMain.handle('app:checkUpdate', async () => {
+    const info = await runUpdateCheck();
+    return info;
+  });
+
   ipcMain.handle('clipboard:read', async () => String((await clipboard.readText()) || '').trim());
 
   ipcMain.handle('shell:openExternal', (_e, url) => {
     if (isHttpUrl(url)) shell.openExternal(url);
   });
   ipcMain.handle('shell:openFolder', (_e, dir) => {
-    const target = dir || settings.get().downloadDir;
-    fs.mkdirSync(target, { recursive: true });
+    const own = settings.get().downloadDir;
+    // Only folders Stashr itself knows about can be opened; anything else falls back to the download folder.
+    const target = dir && knownFolder(dir) ? path.resolve(String(dir)) : own;
+    if (target === own) fs.mkdirSync(target, { recursive: true });
     return shell.openPath(target);
   });
   ipcMain.handle('shell:openDataFolder', () => shell.openPath(app.getPath('userData')));
@@ -520,61 +552,80 @@ function registerIpc() {
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
 
-app.on('second-instance', () => {
-  if (!win) return;
-  if (win.isMinimized()) win.restore();
-  win.focus();
-});
+/** Stashr's window needs no special permissions except full screen (player) and copying text to the clipboard. */
+function lockDownSession() {
+  const allowed = new Set(['fullscreen', 'clipboard-sanitized-write']);
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed.has(permission)));
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
+}
 
-app.whenReady().then(() => {
-  migrateFromFetchly();
-  const dataDir = app.getPath('userData');
-  settings = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings());
-  // Moving from Fetchly: adopt the new brand color unless the user picked their own
-  if ((settings.get().brandVersion || 1) < 2) {
-    const s = settings.get();
-    settings.patch({ brandVersion: 2, ...(s.accent === '#6366f1' ? { accent: '#10b981' } : {}) });
-  }
-  library = new Library(path.join(dataDir, 'library.json'), path.join(dataDir, 'thumbs'));
-  stream.register(protocol, { lookup: (id) => library.get(id), ffmpegPath: () => engine.ffmpegPath(settings.get()) });
-  // 1.3.1: browser cookies became opt-in for special cases only (they fail on most systems)
-  if ((settings.get().brandVersion || 1) < 3) settings.patch({ brandVersion: 3, cookiesBrowser: 'none' });
-  manager = new DownloadManager(() => settings.get(), {
-    fallbackDirs: [path.join(app.getPath('videos'), 'Stashr'), path.join(app.getPath('home'), 'Stashr Downloads'), path.join(dataDir, 'Downloads')],
-    updateEngine: async () => {
-      if ((settings.get().ytdlpPath || '').trim()) return false;
-      try {
-        await (engineBusy || engine.install(() => {}));
-        settings.patch({ lastEngineCheck: Date.now() });
-        send('engine:progress', { state: 'done', silent: true, status: await engineStatus() });
-        return true;
-      } catch {
-        return false;
-      }
-    },
-  });
-  wireManager();
-  registerIpc();
-
-  if (!isMac) Menu.setApplicationMenu(null);
-  createWindow();
-  win.webContents.once('did-finish-load', () => {
-    maybeAutoUpdateEngine();
-    setTimeout(() => cacheThumbs(), 3000);
+function startApp() {
+  app.on('second-instance', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
   });
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  app.whenReady().then(() => {
+    lockDownSession();
+    migrateFromFetchly();
+    const dataDir = app.getPath('userData');
+    settings = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings());
+    http.applyProxy(settings.get().proxy).catch(() => {});
+    // Moving from Fetchly: adopt the new brand color unless the user picked their own
+    if ((settings.get().brandVersion || 1) < 2) {
+      const s = settings.get();
+      settings.patch({ brandVersion: 2, ...(s.accent === '#6366f1' ? { accent: '#10b981' } : {}) });
+    }
+    library = new Library(path.join(dataDir, 'library.json'), path.join(dataDir, 'thumbs'));
+    stream.register(protocol, { lookup: (id) => library.get(id), ffmpegPath: () => engine.ffmpegPath(settings.get()) });
+    // 1.3.1: browser cookies became opt-in for special cases only (they fail on most systems)
+    if ((settings.get().brandVersion || 1) < 3) settings.patch({ brandVersion: 3, cookiesBrowser: 'none' });
+    manager = new DownloadManager(() => settings.get(), {
+      fallbackDirs: [path.join(app.getPath('videos'), 'Stashr'), path.join(app.getPath('home'), 'Stashr Downloads'), path.join(dataDir, 'Downloads')],
+      updateEngine: async () => {
+        if ((settings.get().ytdlpPath || '').trim()) return false;
+        try {
+          await (engineBusy || engine.install(() => {}));
+          settings.patch({ lastEngineCheck: Date.now() });
+          send('engine:progress', { state: 'done', silent: true, status: await engineStatus() });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    });
+    wireManager();
+    registerIpc();
+
+    if (!isMac) Menu.setApplicationMenu(null);
+    createWindow();
+    win.webContents.once('did-finish-load', () => {
+      maybeAutoUpdateEngine();
+      maybeCheckAppUpdate();
+      setTimeout(() => cacheThumbs(), 3000);
+    });
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
   });
-});
 
-app.on('window-all-closed', () => {
-  if (!isMac) app.quit();
-});
+  app.on('window-all-closed', () => {
+    if (!isMac) app.quit();
+  });
 
-app.on('before-quit', () => {
-  stream.stopAll();
-  if (manager) manager.cancelAll();
-  if (settings) settings.flush();
-  if (library) library.flush();
-});
+  app.on('before-quit', () => {
+    stream.stopAll();
+    if (manager) manager.cancelAll();
+    if (settings) settings.flush();
+    if (library) library.flush();
+  });
+}
+
+if (!app.requestSingleInstanceLock()) {
+  // Another Stashr is already running; it will come to the front. Nothing else starts in this copy.
+  app.quit();
+} else {
+  startApp();
+}

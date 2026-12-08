@@ -199,8 +199,20 @@
   }
   darkQuery.addEventListener('change', () => state.settings && applyAppearance());
 
+  /** Saves settings. The app checks every value; a refused one is explained and the old value kept (returns null). */
   async function saveSetting(patch) {
-    state.settings = await api.setSettings(patch);
+    try {
+      state.settings = await api.setSettings(patch);
+    } catch (err) {
+      toast(cleanErr(err), 'error', 5000);
+      try {
+        state.settings = await api.getSettings();
+      } catch {
+        /* keep what we have */
+      }
+      applyAppearance();
+      return null;
+    }
     applyAppearance();
     return state.settings;
   }
@@ -256,6 +268,25 @@
     setView('settings');
     setTimeout(() => $('#settings-engine') && $('#settings-engine').scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
   });
+
+  /* Update notice (the app only tells you; installing is a download from the releases page) */
+  function updateNote() {
+    const u = state.update;
+    return u
+      ? `Stashr ${esc(u.latest)} is available. <a href="#" id="open-release">See what’s new</a>`
+      : 'Stashr checks GitHub for new versions once a day. Mac builds aren’t updated automatically: download the new version and drag it over the old one.';
+  }
+  function announceUpdate(info) {
+    state.update = info;
+    toast(`Stashr ${info.latest} is available`, 'info', 12000, { label: 'Download', action: () => api.openExternal(info.url) });
+  }
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest && e.target.closest('#open-release');
+    if (!a) return;
+    e.preventDefault();
+    if (state.update) api.openExternal(state.update.url);
+  });
+  api.on('app:update', (info) => info && info.available && announceUpdate(info));
 
   api.on('engine:progress', async (p) => {
     state.engineProgress = p;
@@ -2129,7 +2160,7 @@
       rows: [
         { key: 'rateLimit', label: 'Speed limit', desc: 'Leave empty for unlimited. Example: 5M or 800K', type: 'text', placeholder: 'Unlimited' },
         { key: 'proxy', label: 'Proxy', desc: 'Example: socks5://127.0.0.1:1080', type: 'text', placeholder: 'None', wide: true },
-        { key: 'cookiesBrowser', label: 'Use cookies from browser', desc: 'Only for age-restricted or members-only videos. Leave off otherwise — if cookies can’t be read, Stashr continues without them.', type: 'select', options: [['none', 'Don’t use cookies'], ['chrome', 'Chrome'], ['edge', 'Edge'], ['firefox', 'Firefox'], ['brave', 'Brave'], ['opera', 'Opera'], ['vivaldi', 'Vivaldi'], ['safari', 'Safari']] },
+        { key: 'cookiesBrowser', label: 'Use cookies from browser', desc: 'Uses your browser’s sign-in. It is the usual fix when YouTube says “confirm you’re not a bot” (common on VPNs) and is needed for age-restricted or members-only videos. Leave off otherwise. Chrome-based browsers may ask for Keychain access, and Safari needs Full Disk Access for Stashr.', type: 'select', options: [['none', 'Don’t use cookies'], ['chrome', 'Chrome'], ['edge', 'Edge'], ['firefox', 'Firefox'], ['brave', 'Brave'], ['opera', 'Opera'], ['vivaldi', 'Vivaldi'], ['safari', 'Safari']] },
       ],
     },
     {
@@ -2149,6 +2180,7 @@
       rows: [
         { key: 'clipboardWatch', label: 'Detect links in clipboard', desc: 'Offers to fetch a copied link when you switch to Stashr.', type: 'toggle' },
         { key: 'notifications', label: 'Desktop notifications', desc: 'Notify when a download finishes.', type: 'toggle' },
+        { key: 'checkAppUpdates', label: 'Tell me about new versions', desc: 'Checks GitHub once a day for a newer Stashr and shows a notice. It never installs anything by itself.', type: 'toggle' },
       ],
     },
   ];
@@ -2229,6 +2261,10 @@
             </div>
           </div>
           <div class="setting">
+            <div class="setting-text"><div class="setting-label">Updates</div><div class="setting-desc" id="update-note">${updateNote()}</div></div>
+            <div class="setting-control"><button class="btn btn-sm btn-outline" id="check-update">${icon('refresh')}Check now</button></div>
+          </div>
+          <div class="setting">
             <div class="setting-text"><div class="setting-label">Check downloads</div><div class="setting-desc">Tests the engine, video tools, your save folder and a connection to YouTube.</div></div>
             <div class="setting-control"><button class="btn btn-sm btn-outline" id="run-diagnose">${icon('check')}Run check</button></div>
           </div>
@@ -2293,8 +2329,27 @@
       </div>
       <div class="setting">
         <div class="setting-text"><div class="setting-label">Custom yt-dlp path</div><div class="setting-desc">Advanced. Leave empty to use the built-in engine.</div></div>
-        <div class="setting-control"><input class="input wide mono" type="text" data-key="ytdlpPath" value="${esc(s.ytdlpPath)}" placeholder="Built-in" spellcheck="false"></div>
+        <div class="setting-control">
+          <span class="mono path-chip" title="${esc(s.ytdlpPath || '')}">${s.ytdlpPath ? esc(s.ytdlpPath) : 'Built-in'}</span>
+          <button class="btn btn-sm btn-outline" id="ytdlp-choose">Choose…</button>
+          ${s.ytdlpPath ? '<button class="btn btn-sm btn-ghost" id="ytdlp-reset">Use built-in</button>' : ''}
+        </div>
       </div>`;
+    const choose = $('#ytdlp-choose', card);
+    if (choose)
+      choose.addEventListener('click', async () => {
+        const file = await api.chooseFile('Choose the yt-dlp program');
+        if (!file) return;
+        if (await saveSetting({ ytdlpPath: file })) {
+          toast('Custom yt-dlp selected', 'success', 1800);
+          refreshEngine();
+        }
+      });
+    const resetPath = $('#ytdlp-reset', card);
+    if (resetPath)
+      resetPath.addEventListener('click', async () => {
+        if (await saveSetting({ ytdlpPath: '' })) refreshEngine();
+      });
     const btn = $('#engine-install', card);
     if (btn)
       btn.addEventListener('click', async () => {
@@ -2309,7 +2364,7 @@
 
   function validate(key, value) {
     if (key === 'filenameTemplate') {
-      if (!/%\(.+?\)s/.test(value)) return 'The pattern needs at least one field, like %(title)s';
+      if (!/%\(.+?\)s/.test(value.replace(/%\(ext\)s/g, ''))) return 'The pattern needs at least one field, like %(title)s';
       if (!/\.%\(ext\)s$/.test(value)) return 'The pattern must end with .%(ext)s';
     }
     if (key === 'rateLimit' && value && !/^\d+(\.\d+)?[KMG]?$/i.test(value)) return 'Use a number with K, M or G, like 5M';
@@ -2348,9 +2403,12 @@
           el.value = state.settings[el.dataset.key];
           return;
         }
-        await saveSetting({ [el.dataset.key]: value });
+        const saved = await saveSetting({ [el.dataset.key]: value });
+        if (!saved) {
+          el.value = state.settings[el.dataset.key] ?? '';
+          return;
+        }
         toast('Saved', 'success', 1400);
-        if (el.dataset.key === 'ytdlpPath') refreshEngine();
       };
       el.addEventListener('change', commit);
       el.addEventListener('keydown', (e) => e.key === 'Enter' && el.blur());
@@ -2407,6 +2465,22 @@
             .map((c) => `<div class="diag-row ${c.ok ? 'ok' : 'bad'}">${icon(c.ok ? 'check' : 'alert')}<b>${esc(c.label)}</b><span>${esc(c.detail || '')}</span></div>`)
             .join('') +
           `<div class="diag-sum ${allOk ? 'ok' : 'bad'}">${allOk ? 'Everything works. Downloads are ready to go.' : 'Something needs attention — see the red items above.'}</div>`;
+      });
+    const upd = $('#check-update', root);
+    if (upd)
+      upd.addEventListener('click', async () => {
+        upd.disabled = true;
+        try {
+          const info = await api.checkAppUpdate();
+          if (info && info.available) announceUpdate(info);
+          else toast(`You’re on the latest version (${(state.appInfo && state.appInfo.version) || ''})`, 'success', 2600);
+        } catch (err) {
+          toast(`Couldn’t check for updates: ${cleanErr(err)}`, 'error', 5000);
+        } finally {
+          upd.disabled = false;
+          const note = $('#update-note', root);
+          if (note) note.innerHTML = updateNote();
+        }
       });
     const uninstall = $('#uninstall-app', root);
     if (uninstall)
