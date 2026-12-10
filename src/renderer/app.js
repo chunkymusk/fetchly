@@ -362,7 +362,12 @@
     const p = state.pick;
     const info = state.info;
     const qualities = info.type === 'video' ? info.qualities : [2160, 1440, 1080, 720, 480, 360];
-    const sizeFor = (key) => (info.sizes && info.sizes[key] ? ` — ~${fmtBytes(info.sizes[key])}` : '');
+    // Sizes come from the same format rules the download uses; "~" marks the ones that are worked out
+    // (converted audio, or sites that don't publish exact sizes).
+    const sizeText = (s) => (s && s.bytes ? ` — ${s.exact ? '' : '~'}${fmtBytes(s.bytes)}` : '');
+    const videoSizes = (info.sizes && info.sizes[p.container === 'mp4' ? 'mp4' : 'other']) || {};
+    const audioSizes = (info.sizes && info.sizes.audio) || {};
+    const sizeFor = (key) => sizeText(videoSizes[key]);
     const canVideo = info.type === 'playlist' || info.hasVideo;
     return `
       <div class="field">
@@ -383,7 +388,7 @@
               ${CONTAINERS.map(([v, l]) => `<option value="${v}" ${v === p.container ? 'selected' : ''}>${l}</option>`).join('')}
             </select></div></div>`
           : `<div class="field"><label>Audio format</label><div class="select-wrap"><select data-pick="audioFormat">
-              ${AUDIO_FORMATS.map(([v, l]) => `<option value="${v}" ${v === p.audioFormat ? 'selected' : ''}>${l}${v === 'mp3' && info.sizes && info.sizes.audio ? ` — ~${fmtBytes(info.sizes.audio)}` : ''}</option>`).join('')}
+              ${AUDIO_FORMATS.map(([v, l]) => `<option value="${v}" ${v === p.audioFormat ? 'selected' : ''}>${l}${sizeText(audioSizes[v])}</option>`).join('')}
             </select></div></div>`
       }
       <div class="spacer"></div>`;
@@ -486,6 +491,8 @@
     $$('select[data-pick]', root).forEach((sel) =>
       sel.addEventListener('change', () => {
         state.pick[sel.dataset.pick] = sel.value;
+        // The sizes shown depend on the container (MP4 uses AAC audio, MKV/WebM use Opus)
+        if (sel.dataset.pick === 'container') renderPreview();
       })
     );
     $('#preview-close', root).addEventListener('click', () => {
@@ -606,7 +613,7 @@
       job.status === 'downloading' ? ` ${Math.round(job.progress * 100)}%` : ''
     }</span>`];
     if (job.status === 'downloading') {
-      if (job.mode === 'video' && job.phase) parts.push(`<span>${job.phase === 'audio' ? 'Audio track' : 'Video track'}</span>`);
+      if (job.total) parts.push(`<span>${fmtBytes(job.downloaded || 0)} of ${fmtBytes(job.total)}</span>`);
       if (job.speed) parts.push(`<span>${fmtBytes(job.speed)}/s</span>`);
       if (job.eta != null) parts.push(`<span>${fmtEta(job.eta)}</span>`);
     } else if (job.status === 'done') {

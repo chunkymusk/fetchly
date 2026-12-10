@@ -116,7 +116,7 @@
         type: 'video', url, id: 'demo', title: 'Exploring the northern lights — a night in Tromsø (4K)', uploader: 'Northlight Films',
         extractor: 'Youtube', duration: 1338, thumbnail: art('#22d3ee', '#4c1d95', 1), isLive: false, hasVideo: true, maxHeight: 2160,
         qualities: [2160, 1440, 1080, 720, 480, 360],
-        sizes: { best: 2.1e9, 2160: 2.1e9, 1440: 980e6, 1080: 512e6, 720: 248e6, 480: 121e6, 360: 74e6, audio: 21e6 },
+        sizes: { mp4: { '360': { bytes: 74e6, exact: true }, '480': { bytes: 121e6, exact: true }, '720': { bytes: 248e6, exact: true }, '1080': { bytes: 512e6, exact: true }, '1440': { bytes: 980e6, exact: true }, '2160': { bytes: 2.1e9, exact: true }, best: { bytes: 2.1e9, exact: true } }, other: { '360': { bytes: 74e6, exact: true }, '480': { bytes: 121e6, exact: true }, '720': { bytes: 248e6, exact: true }, '1080': { bytes: 512e6, exact: true }, '1440': { bytes: 980e6, exact: true }, '2160': { bytes: 2.1e9, exact: true }, best: { bytes: 2.1e9, exact: true } }, audio: { m4a: { bytes: 21e6, exact: true }, opus: { bytes: 19e6, exact: true }, mp3: { bytes: 26e6, exact: false }, flac: { bytes: 98e6, exact: false }, wav: { bytes: 178e6, exact: false } } },
       };
     },
     listDownloads: async () => [...jobs.values()].map((j) => ({ ...j })),

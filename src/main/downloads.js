@@ -134,11 +134,14 @@ class DownloadManager extends EventEmitter {
     job.attempt = job.attempt || 0;
     job.level = job.level || 0;
     job.tempDir = path.join(os.tmpdir(), 'stashr', `${job.id}-${job.attempt}`);
-    Object.assign(job, { status: 'starting', progress: 0, phase: '', error: '', speed: null, eta: null, filePath: '' });
+    Object.assign(job, { status: 'starting', progress: 0, phase: '', error: '', speed: null, eta: null, filePath: '', plan: null, parts: {}, downloaded: 0 });
     this.emitUpdate(job, true);
 
     const base = STRATEGIES[Math.min(job.level, STRATEGIES.length - 1)];
-    const strategy = { ...base, cookies: base.cookies && !job.noCookies };
+    // First try starts from the lookup the user just did (no second request to the site).
+    const infoFile = job.level === 0 && !job.freshLookup ? engine.cachedInfoFile(job.url) : null;
+    job.usedInfo = !!infoFile;
+    const strategy = { ...base, cookies: base.cookies && !job.noCookies, infoFile };
     const proc = spawn(engine.binaryPath(settings), engine.downloadArgs(job, settings, strategy), {
       windowsHide: true,
       env: engine.engineEnv(),
@@ -198,7 +201,12 @@ class DownloadManager extends EventEmitter {
     if (kind === 'botcheck' && job.level >= 1) return giveUp();
 
     let note = '';
-    if (kind === 'cookies' && !job.noCookies && engine.usesCookies(this.getSettings())) {
+    if (job.usedInfo && !job.freshLookup) {
+      // The saved lookup may have gone stale; look the link up again before anything else.
+      job.freshLookup = true;
+      job.attempt -= 1;
+      note = '';
+    } else if (kind === 'cookies' && !job.noCookies && engine.usesCookies(this.getSettings())) {
       job.noCookies = true;
       note = 'Couldn’t read browser cookies — continuing without them';
     } else if (kind === 'permission') {
@@ -235,16 +243,37 @@ class DownloadManager extends EventEmitter {
 
   onLine(job, line) {
     if (line.startsWith(engine.PROGRESS_PREFIX)) {
-      const [dl, total, estimate, speed, eta, vcodec] = line.slice(engine.PROGRESS_PREFIX.length).split('|');
+      const [dl, total, estimate, speed, , vcodec, formatId] = line.slice(engine.PROGRESS_PREFIX.length).split('|');
       const d = num(dl);
       const t = num(total) || num(estimate);
       job.phase = job.mode === 'audio' ? 'audio' : vcodec === 'none' ? 'audio' : 'video';
-      job.progress = d != null && t ? Math.min(1, d / t) : job.progress;
-      job.total = t;
+      // Progress over the whole file: video and audio parts together, not one part at a time.
+      const key = formatId && formatId !== 'NA' ? formatId : '_';
+      job.parts = job.parts || {};
+      job.parts[key] = { done: d || 0, total: t || (job.parts[key] && job.parts[key].total) || 0 };
+      const plan = job.plan || {};
+      const ids = new Set([...Object.keys(plan), ...Object.keys(job.parts)]);
+      let all = 0;
+      let got = 0;
+      for (const id of ids) {
+        const p = job.parts[id];
+        all += (p && p.total) || plan[id] || 0;
+        got += p ? Math.min(p.done, p.total || p.done) : 0;
+      }
+      job.total = all || t;
+      job.downloaded = got;
+      job.progress = job.total ? Math.min(1, got / job.total) : job.progress;
       job.speed = num(speed);
-      job.eta = num(eta);
-      job.status = job.progress >= 1 ? 'processing' : 'downloading';
+      job.eta = job.speed && job.total ? Math.max(0, (job.total - got) / job.speed) : null;
+      const allDone = [...ids].every((id) => job.parts[id] && job.parts[id].total && job.parts[id].done >= job.parts[id].total);
+      job.status = allDone ? 'processing' : 'downloading';
       this.emitUpdate(job, job.status === 'processing');
+    } else if (line.startsWith(engine.PLAN_PREFIX)) {
+      // "<video id>=<bytes>|<audio id>=<bytes>|<combined id>=<bytes>"; "NA" where a part doesn't exist
+      const parts = line.slice(engine.PLAN_PREFIX.length).split('|').map((p) => p.split('='));
+      const split = parts.slice(0, 2).filter(([id]) => id && id !== 'NA');
+      const chosen = split.length ? split : parts.slice(2).filter(([id]) => id && id !== 'NA');
+      job.plan = Object.fromEntries(chosen.map(([id, size]) => [id, num(size) || 0]));
     } else if (line.startsWith(engine.META_PREFIX)) {
       job.meta = engine.parseMetaLine(line);
     } else if (line.startsWith(engine.FILE_PREFIX)) {
